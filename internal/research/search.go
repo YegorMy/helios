@@ -1,0 +1,211 @@
+package research
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/YegorMy/helios/internal/graph"
+)
+
+func Search(ctx context.Context, q Query, read func(context.Context, string) (string, *graph.Graph, error)) (Result, error) {
+	if strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
+		return Result{}, fmt.Errorf("question, path or symbol is required")
+	}
+	if (q.Relation == "") != (q.Direction == "") {
+		return Result{}, fmt.Errorf("relation and direction must be provided together")
+	}
+	if q.Relation != "" {
+		switch q.Relation {
+		case "calls", "contains", "imports", "imports_via_reexport":
+		default:
+			return Result{}, fmt.Errorf("unknown relation %q", q.Relation)
+		}
+		if q.Direction != "incoming" && q.Direction != "outgoing" {
+			return Result{}, fmt.Errorf("unknown direction %q", q.Direction)
+		}
+	}
+
+	sha, g, err := read(ctx, q.Revision)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{
+		Graph:    Coverage{Status: "exact", Revision: sha},
+		Semantic: Coverage{Status: "unavailable", Reason: "not_configured"},
+		Hits:     []Hit{},
+	}
+	if q.Local {
+		result.Semantic.Reason = "local"
+	}
+	if g == nil {
+		result.Graph.Status = "unavailable"
+		result.Graph.Reason = "not_indexed"
+		return result, nil
+	}
+
+	anchors := make(map[int]int)
+	for i, n := range g.Nodes {
+		if rank := match(n, q); rank > 0 {
+			anchors[i] = rank
+		}
+	}
+	groups := make(map[End]*candidate)
+	add := func(node graph.Node, rank int, reason Reason) {
+		end := address(node)
+		c := groups[end]
+		if c == nil {
+			c = &candidate{hit: Hit{Path: end.Path, Line: end.Line, Symbol: end.Symbol, Revision: sha}}
+			groups[end] = c
+		}
+		if rank > c.rank {
+			c.rank = rank
+		}
+		c.reasons = append(c.reasons, reason)
+	}
+	if q.Relation == "" {
+		for i, rank := range anchors {
+			n := g.Nodes[i]
+			kind := "definition"
+			if n.Type == "file" {
+				kind = "file"
+			}
+			add(n, rank, Reason{Source: "graph", Kind: kind})
+		}
+	} else {
+		if q.Relation == "imports" || q.Relation == "imports_via_reexport" {
+			files := make(map[string]int)
+			for i, n := range g.Nodes {
+				if n.Type == "file" {
+					files[n.File] = i
+				}
+			}
+			fileAnchors := make(map[int]int)
+			for i, rank := range anchors {
+				if f, ok := files[g.Nodes[i].File]; ok && rank > fileAnchors[f] {
+					fileAnchors[f] = rank
+				}
+			}
+			anchors = fileAnchors
+		}
+		for _, e := range g.Edges {
+			if e.Kind != q.Relation {
+				continue
+			}
+			anchor, neighbor := e.From, e.To
+			if q.Direction == "incoming" {
+				anchor, neighbor = e.To, e.From
+			}
+			if rank := anchors[anchor]; rank > 0 {
+				from, to := address(g.Nodes[e.From]), address(g.Nodes[e.To])
+				add(g.Nodes[neighbor], rank, Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine})
+			}
+		}
+	}
+	result.Hits = firstScreen(groups)
+	return result, nil
+}
+
+func address(n graph.Node) End {
+	return End{Path: n.File, Symbol: n.Name, Line: n.Line}
+}
+
+func match(n graph.Node, q Query) int {
+	if len(q.Paths) > 0 && !has(q.Paths, n.File) || len(q.Symbols) > 0 && !has(q.Symbols, n.Name) {
+		return 0
+	}
+	if len(q.Paths) > 0 || len(q.Symbols) > 0 {
+		return 1
+	}
+	words := strings.FieldsFunc(strings.ToLower(q.Question), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
+	})
+	name, path := strings.ToLower(n.Name), strings.ToLower(n.File)
+	rank := 0
+	for _, word := range words {
+		if word == name && name != "" || word == path && path != "" {
+			return 3
+		}
+		if utf8.RuneCountInString(word) >= 2 {
+			if name != "" && strings.Contains(name, word) {
+				rank = 2
+			} else if name == "" && strings.Contains(path, word) && rank < 1 {
+				rank = 1
+			}
+		}
+	}
+	return rank
+}
+
+func has(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
+
+type candidate struct {
+	hit     Hit
+	rank    int
+	reasons []Reason
+}
+
+func firstScreen(groups map[End]*candidate) []Hit {
+	candidates := make([]*candidate, 0, len(groups))
+	for _, c := range groups {
+		candidates = append(candidates, c)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.rank != b.rank {
+			return a.rank > b.rank
+		}
+		if a.hit.Path != b.hit.Path {
+			return a.hit.Path < b.hit.Path
+		}
+		if a.hit.Line != b.hit.Line {
+			return a.hit.Line < b.hit.Line
+		}
+		return a.hit.Symbol < b.hit.Symbol
+	})
+	hits := []Hit{}
+	for _, c := range candidates {
+		if len(hits) == 6 {
+			break
+		}
+		sort.Slice(c.reasons, func(i, j int) bool {
+			return reasonKey(c.reasons[i]) < reasonKey(c.reasons[j])
+		})
+		hit := c.hit
+		hit.Reasons = []Reason{}
+		last := ""
+		for _, reason := range c.reasons {
+			key := reasonKey(reason)
+			if key == last {
+				continue
+			}
+			last = key
+			hit.Reasons = append(hit.Reasons, reason)
+			trial := append(hits, hit)
+			data, _ := json.Marshal(trial)
+			if utf8.RuneCount(data) > 3000 {
+				hit.Reasons = hit.Reasons[:len(hit.Reasons)-1]
+			}
+		}
+		if len(hit.Reasons) > 0 {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
+}
+
+func reasonKey(reason Reason) string {
+	data, _ := json.Marshal(reason)
+	return string(data)
+}
