@@ -21,11 +21,10 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("source root must stay inside repository")
 	}
-	shaOut, err := git(ctx, repo, "rev-parse", "--verify", revision+"^{commit}")
+	sha, err := ResolveCommit(ctx, repo, revision)
 	if err != nil {
 		return err
 	}
-	sha := strings.TrimSpace(string(shaOut))
 	args := []string{"ls-tree", "-r", "-z", "--full-tree", sha}
 	if rel != "." {
 		if excluded(filepath.ToSlash(rel)) {
@@ -57,6 +56,7 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 	}
 	var ids []string
 	var paths []string
+	foundDir := rel == "."
 	for _, entry := range bytes.Split(tree, []byte{0}) {
 		if len(entry) == 0 {
 			continue
@@ -66,10 +66,13 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 			return fmt.Errorf("invalid git tree entry")
 		}
 		fields := strings.Fields(string(meta))
+		p := string(name)
+		if rel != "." && strings.HasPrefix(p, prefix) {
+			foundDir = true
+		}
 		if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") {
 			continue
 		}
-		p := string(name)
 		if rel != "." {
 			want := prefix
 			if !strings.HasPrefix(p, want) {
@@ -83,12 +86,27 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		ids = append(ids, fields[2])
 		paths = append(paths, p)
 	}
+	if !foundDir {
+		return fmt.Errorf("source root %q is not a directory in revision %s", sourceRoot, sha)
+	}
 	if len(ids) > 0 {
 		if err := readBatch(ctx, repo, ids, paths, root); err != nil {
 			return err
 		}
 	}
 	return use(root, prefix, sha)
+}
+
+// ResolveCommit resolves a revision in the selected checkout.
+func ResolveCommit(ctx context.Context, repo, revision string) (string, error) {
+	if revision == "" {
+		revision = "HEAD"
+	}
+	out, err := git(ctx, repo, "rev-parse", "--verify", revision+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func readBatch(ctx context.Context, repo string, ids, paths []string, root string) error {
