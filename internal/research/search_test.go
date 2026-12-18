@@ -76,8 +76,44 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		t.Fatalf("Total support not found: %+v", r.Hits)
 	}
 	r = search(t, Query{Question: "pkg/price.go"})
-	if len(r.Hits) == 0 || r.Hits[0].Path != "pkg/price.go" {
-		t.Fatalf("exact path not found: %+v", r.Hits)
+	if len(r.Hits) != 4 {
+		t.Fatalf("expected addresses in the requested file: %+v", r.Hits)
+	}
+	for _, hit := range r.Hits {
+		if hit.Path != "pkg/price.go" {
+			t.Fatalf("unexpected file in path search: %+v", r.Hits)
+		}
+	}
+	g := &graph.Graph{Nodes: []graph.Node{
+		{File: "price.go", Type: "file"},
+		{File: "other.go", Type: "file"},
+		{File: "pkg/price.go", Type: "file"},
+		{File: "other/priceextra.go", Type: "file"},
+		{File: "symbols.go", Name: "PriceExtraLong", Type: "function", Line: 1},
+		{File: "symbols.go", Name: "pkg.PriceExtraLong", Type: "function", Line: 2},
+	}}
+	for _, tc := range []struct {
+		question string
+		want     []End
+	}{
+		{"price.go.", []End{{Path: "price.go"}, {Path: "pkg/price.go"}}},
+		{"missing/price.go", nil},
+		{"price.g", []End{{Path: "pkg/price.go"}, {Path: "price.go"}}},
+		{"pkg.PriceExtra", []End{{Path: "symbols.go", Symbol: "PriceExtraLong", Line: 1}, {Path: "symbols.go", Symbol: "pkg.PriceExtraLong", Line: 2}}},
+	} {
+		t.Run(tc.question, func(t *testing.T) {
+			result, err := Search(context.Background(), Query{Question: tc.question}, reader(g))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []End
+			for _, hit := range result.Hits {
+				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 	r = search(t, Query{Question: "Где определена Price?", Local: true})
 	if r.Graph != (Coverage{Status: "exact", Revision: revision}) || r.Semantic.Reason != "local" {

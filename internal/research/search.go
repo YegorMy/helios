@@ -48,7 +48,7 @@ func Search(ctx context.Context, q Query, read func(context.Context, string) (st
 		return result, nil
 	}
 
-	words := questionWords(q.Question)
+	words := questionWords(q.Question, g)
 	anchors := make(map[int]int)
 	for i, n := range g.Nodes {
 		if rank := match(n, q, words); rank > 0 {
@@ -115,7 +115,7 @@ func address(n graph.Node) End {
 	return End{Path: n.File, Symbol: n.Name, Line: n.Line}
 }
 
-func match(n graph.Node, q Query, words []string) int {
+func match(n graph.Node, q Query, words []questionWord) int {
 	if len(q.Paths) > 0 && !has(q.Paths, n.File) || len(q.Symbols) > 0 && !has(q.Symbols, n.Name) {
 		return 0
 	}
@@ -125,31 +125,48 @@ func match(n graph.Node, q Query, words []string) int {
 	name, path := strings.ToLower(n.Name), strings.ToLower(n.File)
 	rank := 0
 	for _, word := range words {
-		word = strings.TrimRight(word, ".")
-		if word == name && name != "" || word == path && path != "" {
+		if word.full == name && name != "" || word.full == path && path != "" || word.short == name && name != "" {
 			return 3
 		}
-		if dot := strings.LastIndex(word, "."); dot >= 0 {
-			word = word[dot+1:]
-			if word == name && name != "" {
-				return 3
-			}
-		}
-		if utf8.RuneCountInString(word) >= 2 {
-			if name != "" && strings.Contains(name, word) {
+		if utf8.RuneCountInString(word.full) >= 2 {
+			if name != "" && strings.Contains(name, word.full) {
 				rank = 2
-			} else if name == "" && strings.Contains(path, word) && rank < 1 {
+			} else if name == "" && strings.Contains(path, word.full) && rank < 1 {
 				rank = 1
 			}
+		}
+		if name != "" && utf8.RuneCountInString(word.short) >= 2 && strings.Contains(name, word.short) {
+			rank = 2
 		}
 	}
 	return rank
 }
 
-func questionWords(question string) []string {
-	return strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
+type questionWord struct {
+	full  string
+	short string
+}
+
+func questionWords(question string, g *graph.Graph) []questionWord {
+	paths := make(map[string]bool)
+	for _, n := range g.Nodes {
+		paths[strings.ToLower(n.File)] = true
+	}
+	parts := strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
 	})
+	words := make([]questionWord, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimRight(part, ".")
+		word := questionWord{full: part}
+		if !strings.Contains(part, "/") && !paths[part] {
+			if dot := strings.LastIndex(part, "."); dot >= 0 {
+				word.short = part[dot+1:]
+			}
+		}
+		words = append(words, word)
+	}
+	return words
 }
 
 func has(values []string, value string) bool {
