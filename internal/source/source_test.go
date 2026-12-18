@@ -36,6 +36,8 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	write("web/app.go", "old")
 	write("web/.secret", "secret")
 	write("web/node_modules/pkg", "module")
+	write("web/second file.go", "second blob")
+	write(".private/ordinary.go", "private")
 	if err := os.Symlink("app.go", filepath.Join(repo, "web/link")); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +65,10 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "node_modules")); !os.IsNotExist(err) {
 			t.Fatal("node_modules materialized")
 		}
+		b, err = os.ReadFile(filepath.Join(root, "second file.go"))
+		if err != nil || string(b) != "second blob" {
+			t.Fatalf("second blob=%q err=%v", b, err)
+		}
 		if _, err := os.Lstat(filepath.Join(root, "link")); !os.IsNotExist(err) {
 			t.Fatal("symlink materialized")
 		}
@@ -70,5 +76,15 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, sourceRoot := range []string{".private", "web/node_modules/pkg"} {
+		called := false
+		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(string, string, string) error {
+			called = true
+			return nil
+		})
+		if err == nil || called {
+			t.Fatalf("sourceRoot=%q err=%v callback=%v", sourceRoot, err, called)
+		}
 	}
 }

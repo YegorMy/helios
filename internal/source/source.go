@@ -28,6 +28,9 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 	sha := strings.TrimSpace(string(shaOut))
 	args := []string{"ls-tree", "-r", "-z", "--full-tree", sha}
 	if rel != "." {
+		if excluded(filepath.ToSlash(rel)) {
+			return fmt.Errorf("source root %q is excluded", sourceRoot)
+		}
 		args = append(args, "--", filepath.ToSlash(rel))
 	}
 	tree, err := git(ctx, repo, args...)
@@ -39,6 +42,10 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		return err
 	}
 	defer os.RemoveAll(base)
+	base, err = filepath.Abs(base)
+	if err != nil {
+		return err
+	}
 	root := base
 	prefix := ""
 	if rel != "." {
@@ -77,56 +84,80 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		paths = append(paths, p)
 	}
 	if len(ids) > 0 {
-		var input strings.Builder
-		for _, id := range ids {
-			input.WriteString(id)
-			input.WriteByte('\n')
-		}
-		cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch")
-		cmd.Stdin = strings.NewReader(input.String())
-		out, err := cmd.Output()
-		if err != nil {
-			return fmt.Errorf("git cat-file: %w", err)
-		}
-		reader := bufio.NewReader(bytes.NewReader(out))
-		for i, p := range paths {
-			header, err := reader.ReadString('\n')
-			if err != nil {
-				return err
-			}
-			parts := strings.Fields(header)
-			if len(parts) != 3 {
-				return fmt.Errorf("invalid cat-file response")
-			}
-			size := 0
-			if _, err := fmt.Sscanf(parts[2], "%d", &size); err != nil {
-				return err
-			}
-			dest := filepath.Join(root, filepath.FromSlash(p))
-			if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-				return err
-			}
-			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.CopyN(f, reader, int64(size))
-			closeErr := f.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			if _, err := reader.ReadByte(); err != nil {
-				return err
-			}
-			if parts[0] != ids[i] {
-				return fmt.Errorf("unexpected blob response")
-			}
+		if err := readBatch(ctx, repo, ids, paths, root); err != nil {
+			return err
 		}
 	}
 	return use(root, prefix, sha)
+}
+
+func readBatch(ctx context.Context, repo string, ids, paths []string, root string) error {
+	var input strings.Builder
+	for _, id := range ids {
+		input.WriteString(id)
+		input.WriteByte('\n')
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(input.String())
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("git cat-file: %w", err)
+	}
+	reader := bufio.NewReader(stdout)
+	var readErr error
+	for _, p := range paths {
+		header, err := reader.ReadString('\n')
+		if err != nil {
+			readErr = err
+			break
+		}
+		parts := strings.Fields(header)
+		if len(parts) != 3 {
+			readErr = fmt.Errorf("invalid cat-file response")
+			break
+		}
+		var size int64
+		if _, err := fmt.Sscan(parts[2], &size); err != nil {
+			readErr = err
+			break
+		}
+		dest := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			readErr = err
+			break
+		}
+		f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			readErr = err
+			break
+		}
+		_, copyErr := io.CopyN(f, reader, size)
+		closeErr := f.Close()
+		if copyErr != nil {
+			readErr = copyErr
+			break
+		}
+		if closeErr != nil {
+			readErr = closeErr
+			break
+		}
+		if _, err := reader.ReadByte(); err != nil {
+			readErr = err
+			break
+		}
+	}
+	if readErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	if err := cmd.Wait(); readErr != nil {
+		return readErr
+	} else if err != nil {
+		return fmt.Errorf("git cat-file: %w", err)
+	}
+	return nil
 }
 
 func excluded(path string) bool {
