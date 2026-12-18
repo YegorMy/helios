@@ -77,7 +77,7 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sourceRoot := range []string{".private", "web/node_modules/pkg"} {
+	for _, sourceRoot := range []string{".private", "web/node_modules/pkg", "missing", "web/app.go", "web/link"} {
 		called := false
 		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(string, string, string) error {
 			called = true
