@@ -48,9 +48,10 @@ func Search(ctx context.Context, q Query, read func(context.Context, string) (st
 		return result, nil
 	}
 
+	words := questionWords(q.Question)
 	anchors := make(map[int]int)
 	for i, n := range g.Nodes {
-		if rank := match(n, q); rank > 0 {
+		if rank := match(n, q, words); rank > 0 {
 			anchors[i] = rank
 		}
 	}
@@ -114,21 +115,25 @@ func address(n graph.Node) End {
 	return End{Path: n.File, Symbol: n.Name, Line: n.Line}
 }
 
-func match(n graph.Node, q Query) int {
+func match(n graph.Node, q Query, words []string) int {
 	if len(q.Paths) > 0 && !has(q.Paths, n.File) || len(q.Symbols) > 0 && !has(q.Symbols, n.Name) {
 		return 0
 	}
 	if len(q.Paths) > 0 || len(q.Symbols) > 0 {
 		return 1
 	}
-	words := strings.FieldsFunc(strings.ToLower(q.Question), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
-	})
 	name, path := strings.ToLower(n.Name), strings.ToLower(n.File)
 	rank := 0
 	for _, word := range words {
+		word = strings.TrimRight(word, ".")
 		if word == name && name != "" || word == path && path != "" {
 			return 3
+		}
+		if dot := strings.LastIndex(word, "."); dot >= 0 {
+			word = word[dot+1:]
+			if word == name && name != "" {
+				return 3
+			}
 		}
 		if utf8.RuneCountInString(word) >= 2 {
 			if name != "" && strings.Contains(name, word) {
@@ -139,6 +144,12 @@ func match(n graph.Node, q Query) int {
 		}
 	}
 	return rank
+}
+
+func questionWords(question string) []string {
+	return strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
+	})
 }
 
 func has(values []string, value string) bool {

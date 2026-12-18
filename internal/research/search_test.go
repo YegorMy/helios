@@ -57,7 +57,29 @@ func search(t *testing.T, q Query) Result {
 }
 
 func TestSearchDefinitionsAndCalls(t *testing.T) {
-	r := search(t, Query{Question: "Где определена Price?", Local: true})
+	for _, question := range []string{"Найди, где определена Price.", "Where is pkg.Price defined?"} {
+		t.Run(question, func(t *testing.T) {
+			r := search(t, Query{Question: question})
+			found := false
+			for _, hit := range r.Hits {
+				if hit.Symbol == "Price" && hit.Path == "pkg/price.go" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("Price definition not found: %+v", r.Hits)
+			}
+		})
+	}
+	r := search(t, Query{Question: "Кто вызывает Cart.Total?"})
+	if len(r.Hits) == 0 || r.Hits[0].Symbol != "Total" {
+		t.Fatalf("Total support not found: %+v", r.Hits)
+	}
+	r = search(t, Query{Question: "pkg/price.go"})
+	if len(r.Hits) == 0 || r.Hits[0].Path != "pkg/price.go" {
+		t.Fatalf("exact path not found: %+v", r.Hits)
+	}
+	r = search(t, Query{Question: "Где определена Price?", Local: true})
 	if r.Graph != (Coverage{Status: "exact", Revision: revision}) || r.Semantic.Reason != "local" {
 		t.Fatal(r)
 	}
