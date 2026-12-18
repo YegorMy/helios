@@ -1,0 +1,45 @@
+package research
+
+type Query struct {
+	Question  string   `json:"question,omitempty"`
+	Revision  string   `json:"revision,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
+	Symbols   []string `json:"symbols,omitempty"`
+	Relation  string   `json:"relation,omitempty"`
+	Direction string   `json:"direction,omitempty"`
+	Local     bool     `json:"local,omitempty"`
+}
+
+type Result struct {
+	Graph    Coverage `json:"graph"`
+	Semantic Coverage `json:"semantic"`
+	Hits     []Hit    `json:"hits"`
+}
+
+type Coverage struct {
+	Status   string `json:"status"`
+	Revision string `json:"revision,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type Hit struct {
+	Path     string   `json:"path"`
+	Line     int      `json:"line"`
+	Symbol   string   `json:"symbol,omitempty"`
+	Revision string   `json:"revision"`
+	Reasons  []Reason `json:"reasons"`
+}
+
+type Reason struct {
+	Source   string `json:"source"`
+	Kind     string `json:"kind"`
+	From     *End   `json:"from,omitempty"`
+	To       *End   `json:"to,omitempty"`
+	CallLine int    `json:"call_line,omitempty"`
+}
+
+type End struct {
+	Path   string `json:"path"`
+	Symbol string `json:"symbol,omitempty"`
+	Line   int    `json:"line,omitempty"`
+}
