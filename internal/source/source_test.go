@@ -10,6 +10,8 @@ import (
 )
 
 func TestWithCommitUsesSelectedTree(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repo := t.TempDir()
 	run := func(args ...string) string {
 		t.Helper()
@@ -38,7 +40,14 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	write("web/node_modules/pkg", "module")
 	write("web/second file.go", "second blob")
 	write(".private/ordinary.go", "private")
+	write("filtered/.hidden", "hidden")
 	if err := os.Symlink("app.go", filepath.Join(repo, "web/link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "links"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../web/app.go", filepath.Join(repo, "links/link")); err != nil {
 		t.Fatal(err)
 	}
 	run("add", ".")
@@ -46,6 +55,7 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	selected := run("rev-parse", "HEAD")
 	write("web/app.go", "checkout edit")
 	write("web/other.go", "new")
+	write("missing/new.go", "new directory")
 	run("add", ".")
 	run("commit", "-qm", "second")
 	err := WithCommit(context.Background(), repo, selected, "web", func(root, prefix, sha string) error {
@@ -77,6 +87,18 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, sourceRoot := range []string{"filtered", "links"} {
+		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(root, prefix, sha string) error {
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 || prefix != sourceRoot+"/" || sha != selected {
+				t.Fatalf("root=%q entries=%v prefix=%q sha=%q err=%v", sourceRoot, entries, prefix, sha, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, sourceRoot := range []string{".private", "web/node_modules/pkg", "missing", "web/app.go", "web/link"} {
 		called := false
 		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(string, string, string) error {
@@ -86,5 +108,34 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if err == nil || called {
 			t.Fatalf("sourceRoot=%q err=%v callback=%v", sourceRoot, err, called)
 		}
+	}
+}
+
+func TestWithCommitEmptyRoot(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.email", "test@example.invalid"},
+		{"config", "user.name", "Test"},
+		{"commit", "--allow-empty", "-qm", "empty"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	called := false
+	err := WithCommit(context.Background(), repo, "", ".", func(root, prefix, sha string) error {
+		called = true
+		entries, err := os.ReadDir(root)
+		if err != nil || len(entries) != 0 || prefix != "" || sha == "" {
+			t.Fatalf("entries=%v prefix=%q sha=%q err=%v", entries, prefix, sha, err)
+		}
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("err=%v callback=%v", err, called)
 	}
 }

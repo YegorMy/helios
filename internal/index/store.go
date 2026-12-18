@@ -84,10 +84,7 @@ func (s Store) path(ctx context.Context, sha string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, err := filepath.Abs(filepath.Clean(s.SourceRoot))
-	if err != nil {
-		return "", err
-	}
+	root := filepath.ToSlash(filepath.Clean(s.SourceRoot))
 	key := sha256.Sum256([]byte(common + "\x00" + root + "\x00" + sha))
 	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json"), nil
 }

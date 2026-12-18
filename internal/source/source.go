@@ -30,27 +30,6 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		if excluded(filepath.ToSlash(rel)) {
 			return fmt.Errorf("source root %q is excluded", sourceRoot)
 		}
-		all, err := git(ctx, repo, "ls-tree", "-r", "-z", "--full-tree", sha)
-		if err != nil {
-			return err
-		}
-		prefix := filepath.ToSlash(rel) + "/"
-		foundDir := false
-		for _, entry := range bytes.Split(all, []byte{0}) {
-			meta, name, ok := bytes.Cut(entry, []byte{'\t'})
-			if !ok {
-				continue
-			}
-			fields := strings.Fields(string(meta))
-			if len(fields) != 3 || !strings.HasPrefix(string(name), prefix) {
-				continue
-			}
-			foundDir = true
-			break
-		}
-		if !foundDir {
-			return fmt.Errorf("source root %q is not a directory in revision %s", sourceRoot, sha)
-		}
 		args = append(args, "--", filepath.ToSlash(rel))
 	}
 	tree, err := git(ctx, repo, args...)
@@ -77,6 +56,7 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 	}
 	var ids []string
 	var paths []string
+	foundDir := rel == "."
 	for _, entry := range bytes.Split(tree, []byte{0}) {
 		if len(entry) == 0 {
 			continue
@@ -86,10 +66,13 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 			return fmt.Errorf("invalid git tree entry")
 		}
 		fields := strings.Fields(string(meta))
+		p := string(name)
+		if rel != "." && strings.HasPrefix(p, prefix) {
+			foundDir = true
+		}
 		if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") {
 			continue
 		}
-		p := string(name)
 		if rel != "." {
 			want := prefix
 			if !strings.HasPrefix(p, want) {
@@ -102,6 +85,9 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		}
 		ids = append(ids, fields[2])
 		paths = append(paths, p)
+	}
+	if !foundDir {
+		return fmt.Errorf("source root %q is not a directory in revision %s", sourceRoot, sha)
 	}
 	if len(ids) > 0 {
 		if err := readBatch(ctx, repo, ids, paths, root); err != nil {
