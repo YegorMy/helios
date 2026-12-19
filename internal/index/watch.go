@@ -104,6 +104,9 @@ func (w *WorktreeWatch) release(ctx context.Context, now time.Time) error {
 	}
 	if state == source.SourcePresent {
 		if err := w.catalog.KeepCache(ctx, family, name, now); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return fmt.Errorf("keep cache for %q: %w", name, err)
 		}
 	} else if err := w.catalog.RemoveCache(ctx, family, name); err != nil && !errors.Is(err, sql.ErrNoRows) {

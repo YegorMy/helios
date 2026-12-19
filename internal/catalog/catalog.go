@@ -244,10 +244,21 @@ func (c *Catalog) KeepCache(ctx context.Context, familyID, name string, usedAt t
 func keepCache(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, familyID, name string, usedAt time.Time) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO view_cache VALUES (?, ?, ?, ?)
+	result, err := db.ExecContext(ctx, `INSERT INTO view_cache
+SELECT family, name, ?, ? FROM views WHERE family = ? AND name = ?
 ON CONFLICT (family, view) DO UPDATE SET used_seconds = excluded.used_seconds, used_nanos = excluded.used_nanos`,
-		familyID, name, usedAt.Unix(), usedAt.Nanosecond())
-	return err
+		usedAt.Unix(), usedAt.Nanosecond(), familyID, name)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // Maintenance lists all views and their retention and physical occurrence counts.
