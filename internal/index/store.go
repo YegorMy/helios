@@ -23,6 +23,7 @@ type Store struct {
 	Repo, Dir string
 	common    string
 	semantic  json.RawMessage
+	storage   json.RawMessage
 }
 
 func ConfigPath(ctx context.Context, repo string) (string, error) {
@@ -38,8 +39,12 @@ func configPath(common string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("config directory: %w", err)
 	}
+	return filepath.Join(dir, "helios", "projects", projectID(common)+".json"), nil
+}
+
+func projectID(common string) string {
 	id := sha256.Sum256([]byte(common))
-	return filepath.Join(dir, "helios", "projects", hex.EncodeToString(id[:])+".json"), nil
+	return hex.EncodeToString(id[:])
 }
 
 func Open(ctx context.Context, repo string) (Store, error) {
@@ -56,6 +61,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 		Exclude      []string        `json:"exclude"`
 		MaxFileBytes json.RawMessage `json:"max_file_bytes"`
 		Semantic     json.RawMessage `json:"semantic"`
+		Storage      json.RawMessage `json:"storage"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -95,7 +101,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("cache directory: %w", err)
 	}
-	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, semantic: config.Semantic}, nil
+	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, semantic: config.Semantic, storage: config.Storage}, nil
 }
 
 func (s Store) SemanticProfile() (*semantic.Profile, error) {
@@ -107,6 +113,40 @@ func (s Store) SemanticProfile() (*semantic.Profile, error) {
 		return nil, fmt.Errorf("semantic profile: %w", err)
 	}
 	return &profile, nil
+}
+
+func (s Store) Storage() (string, int, error) {
+	if s.storage == nil {
+		return "", 0, nil
+	}
+	var config struct {
+		Directory string          `json:"directory"`
+		CacheDays json.RawMessage `json:"cache_days"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(s.storage))
+	decoder.DisallowUnknownFields()
+	if string(s.storage) == "null" {
+		return "", 0, fmt.Errorf("storage must be an object")
+	}
+	if err := decoder.Decode(&config); err != nil {
+		return "", 0, fmt.Errorf("parse storage: %w", err)
+	}
+	if !filepath.IsAbs(config.Directory) {
+		return "", 0, fmt.Errorf("storage directory must be absolute")
+	}
+	days := 7
+	if config.CacheDays != nil {
+		if string(config.CacheDays) == "null" {
+			return "", 0, fmt.Errorf("storage cache_days must be a positive integer")
+		}
+		if err := json.Unmarshal(config.CacheDays, &days); err != nil {
+			return "", 0, fmt.Errorf("parse storage cache_days: %w", err)
+		}
+	}
+	if days <= 0 {
+		return "", 0, fmt.Errorf("storage cache_days must be a positive integer")
+	}
+	return filepath.Join(config.Directory, projectID(s.common)+".sqlite"), days, nil
 }
 
 func commonDir(ctx context.Context, repo string) (string, error) {
