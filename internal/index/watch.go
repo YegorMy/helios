@@ -109,7 +109,7 @@ func (w *WorktreeWatch) release(ctx context.Context, now time.Time) error {
 	} else if err := w.catalog.RemoveCache(ctx, family, name); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("remove cache for %q: %w", name, err)
 	}
-	if err := w.catalog.RemoveOwner(ctx, family, name, WatchOwner); err != nil {
+	if err := w.catalog.RemoveOwner(ctx, family, name, WatchOwner); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("remove watch owner for %q: %w", name, err)
 	}
 	return nil
