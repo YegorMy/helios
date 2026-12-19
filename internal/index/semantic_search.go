@@ -36,49 +36,16 @@ func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, c
 	if err != nil {
 		return "", "", nil, err
 	}
-	var ref catalog.View
-	var hasRef bool
-	if address.Kind == source.RefAddress {
-		ref, err = c.View(ctx, contract, address.String())
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", "", nil, err
-		}
-		hasRef = err == nil
-		if hasRef && ref.Version == sha {
-			return searchSemanticRevisionView(ctx, s.Repo, c, ref, address.String(), sha, CoverageExact, selection, policy, query, limit)
-		}
-	}
-	name := (source.Address{Kind: source.CommitAddress, Commit: sha}).String()
-	view, err := c.View(ctx, contract, name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil, err
-	}
-	if err == nil && view.Version == sha {
-		return searchSemanticRevisionView(ctx, s.Repo, c, view, name, sha, CoverageExact, selection, policy, query, limit)
-	}
-	base, err := c.View(ctx, contract, "")
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil, err
-	}
-	if err == nil && base.Version == sha {
-		return searchSemanticRevisionView(ctx, s.Repo, c, base, "", sha, CoverageExact, selection, policy, query, limit)
-	}
-	if hasRef {
-		return searchSemanticRevisionView(ctx, s.Repo, c, ref, address.String(), sha, CoverageStale, selection, policy, query, limit)
-	}
+	view, name, coverage, err := selectSemanticRevisionView(ctx, c, contract, address, sha)
 	if err != nil {
 		return "", "", nil, err
 	}
-	return searchSemanticRevisionView(ctx, s.Repo, c, base, "", sha, CoverageBaseOnly, selection, policy, query, limit)
-}
-
-func searchSemanticRevisionView(ctx context.Context, repo string, c *catalog.Catalog, view catalog.View, name, sha, coverage string, selection source.Selection, policy string, query []float32, limit int) (string, string, []semantic.Match, error) {
 	if err := checkSelectionPolicy(policy, view); err != nil {
 		return "", "", nil, err
 	}
 	hidden := make(map[string]struct{})
 	if view.Version != sha {
-		_, err := source.ReadDelta(ctx, repo, view.Version, sha, selection, func(change source.Change) error {
+		_, err := source.ReadDelta(ctx, s.Repo, view.Version, sha, selection, func(change source.Change) error {
 			hidden[change.Path] = struct{}{}
 			return nil
 		})
@@ -91,6 +58,41 @@ func searchSemanticRevisionView(ctx context.Context, repo string, c *catalog.Cat
 		return "", "", nil, err
 	}
 	return coverage, view.Version, matches, nil
+}
+
+func selectSemanticRevisionView(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string) (catalog.View, string, string, error) {
+	var ref catalog.View
+	var hasRef bool
+	var err error
+	if address.Kind == source.RefAddress {
+		ref, err = c.View(ctx, contract, address.String())
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return catalog.View{}, "", "", err
+		}
+		hasRef = err == nil
+		if hasRef && ref.Version == sha {
+			return ref, address.String(), CoverageExact, nil
+		}
+	}
+	name := (source.Address{Kind: source.CommitAddress, Commit: sha}).String()
+	view, err := c.View(ctx, contract, name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return catalog.View{}, "", "", err
+	}
+	if err == nil {
+		return view, name, CoverageExact, nil
+	}
+	base, err := c.View(ctx, contract, "")
+	if err != nil {
+		return catalog.View{}, "", "", err
+	}
+	if base.Version == sha {
+		return base, "", CoverageExact, nil
+	}
+	if hasRef {
+		return ref, address.String(), CoverageStale, nil
+	}
+	return base, "", CoverageBaseOnly, nil
 }
 
 func searchSemanticView(ctx context.Context, c *catalog.Catalog, familyID, name string, hidden map[string]struct{}, query []float32, limit int) ([]semantic.Match, error) {
