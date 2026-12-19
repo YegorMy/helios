@@ -35,17 +35,21 @@ func (w Worktree) ReadChanges(ctx context.Context, previous string, previousPath
 			remaining = append(remaining, path)
 		}
 	}
-	if len(remaining) == 0 {
+	return readCommitPaths(ctx, w.Address.Root, w.Head, w.selection, remaining, receive)
+}
+
+func readCommitPaths(ctx context.Context, repo, sha string, selection Selection, requested []string, receive func(Change) error) error {
+	if len(requested) == 0 {
 		return nil
 	}
-	args := []string{"--literal-pathspecs", "ls-tree", "-l", "-z", "--full-tree", w.Head, "--"}
-	args = append(args, remaining...)
-	out, err := git(ctx, w.Address.Root, args...)
+	args := []string{"--literal-pathspecs", "ls-tree", "-l", "-z", "--full-tree", sha, "--"}
+	args = append(args, requested...)
+	out, err := git(ctx, repo, args...)
 	if err != nil {
 		return err
 	}
-	pending := make(map[string]bool, len(remaining))
-	for _, path := range remaining {
+	pending := make(map[string]bool, len(requested))
+	for _, path := range requested {
 		pending[path] = true
 	}
 	var ids, paths []string
@@ -60,7 +64,7 @@ func (w Worktree) ReadChanges(ctx context.Context, previous string, previousPath
 		if !pending[path] {
 			continue
 		}
-		selected, err := selectedTreeEntry(fields, path, w.selection)
+		selected, err := selectedTreeEntry(fields, path, selection)
 		if err != nil {
 			return err
 		}
@@ -71,7 +75,7 @@ func (w Worktree) ReadChanges(ctx context.Context, previous string, previousPath
 		}
 	}
 	remove := func(path string) error { return receive(Change{Path: path, Deleted: true}) }
-	for _, path := range remaining {
+	for _, path := range requested {
 		if pending[path] {
 			if err := remove(path); err != nil {
 				return err
@@ -79,7 +83,7 @@ func (w Worktree) ReadChanges(ctx context.Context, previous string, previousPath
 		}
 	}
 	if len(ids) > 0 {
-		err = readBatch(ctx, w.Address.Root, ids, paths, func(path string, content []byte) error {
+		err = readBatch(ctx, repo, ids, paths, func(path string, content []byte) error {
 			return receive(Change{Path: path, Content: content})
 		}, remove)
 		if err != nil {
