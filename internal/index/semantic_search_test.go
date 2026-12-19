@@ -39,7 +39,11 @@ func TestSearchWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := SemanticSearchRequest{Query: query, Limit: 1}
-	baseState, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, request)
+	tree, err := source.ScanWorktree(ctx, repo, store.Selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseState, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || baseState.Coverage != CoverageBaseOnly || baseState.IndexedVersion != head ||
 		baseState.CurrentVersion != head || baseState.IndexedDigest != base.ContentDigest ||
 		baseState.CurrentDigest != base.ContentDigest || len(matches) != 1 ||
@@ -65,7 +69,18 @@ func TestSearchWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exact, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, request)
+	tree, err = source.ScanWorktree(ctx, repo, store.Selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(tree.Paths, []string{"a.md", "z.md"}) {
+		t.Fatalf("selected paths=%q", tree.Paths)
+	}
+	capture, err := store.captureWorktree(ctx, db, profile.Contract, tree, func(string, []byte) error { return nil })
+	if err != nil || len(capture.Delta.Changes) != 0 {
+		t.Fatalf("exact changes=%v err=%v", capture.Delta.Changes, err)
+	}
+	exact, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || exact.Address != address || exact.Coverage != CoverageExact ||
 		exact.IndexedVersion != head || exact.CurrentVersion != head ||
 		exact.IndexedDigest != updated.ContentDigest || exact.CurrentDigest != updated.ContentDigest ||
@@ -76,7 +91,7 @@ func TestSearchWorktree(t *testing.T) {
 	t.Logf("exact: %s %q score=%f", matches[0].Occurrence.Path, matches[0].Occurrence.Text, matches[0].Score)
 
 	request.Shown = source.ShownLines{"z.md": {{Start: 1, End: 1}}}
-	filtered, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, request)
+	filtered, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || filtered != exact || len(matches) != 1 ||
 		matches[0].Occurrence.Path != "a.md" || matches[0].Occurrence.StartLine != 1 ||
 		matches[0].Occurrence.EndLine != 1 || matches[0].Occurrence.Text != "quasar quasar distant" {
@@ -88,7 +103,11 @@ func TestSearchWorktree(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo, "z.md")); err != nil {
 		t.Fatal(err)
 	}
-	stale, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, request)
+	tree, err = source.ScanWorktree(ctx, repo, store.Selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || stale.Address != address || stale.Coverage != CoverageStale ||
 		stale.IndexedVersion != head || stale.CurrentVersion != head ||
 		stale.IndexedDigest != updated.ContentDigest || stale.CurrentDigest == stale.IndexedDigest ||

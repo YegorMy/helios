@@ -35,28 +35,31 @@ func TestReadWorktreeChanges(t *testing.T) {
 		}
 		return nil
 	}
-	capture := func(previous, current string, paths []string) []string {
+	capture := func(previous string, paths []string) []string {
 		t.Helper()
 		changes = map[string]Change{}
-		next, err := ReadWorktreeChanges(context.Background(), repo, previous, current, paths, selection, receive)
+		tree, err := ScanWorktree(context.Background(), repo, selection)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return next
+		if err := tree.ReadChanges(context.Background(), previous, paths, receive); err != nil {
+			t.Fatal(err)
+		}
+		return tree.Paths
 	}
 	write("a", "edited a")
 	if err := os.Remove(filepath.Join(repo, "b")); err != nil {
 		t.Fatal(err)
 	}
 	write("x", "new x")
-	paths := capture(head, head, nil)
+	paths := capture(head, nil)
 	if !reflect.DeepEqual(files, map[string]string{"a": "edited a", "c": "base c", "untouched": "base", "x": "new x"}) || len(paths) != 3 || !changes["b"].Deleted {
 		t.Fatalf("first capture files=%v paths=%v changes=%v", files, paths, changes)
 	}
 	write("a", "base a")
 	write("b", "base b")
 	write(".gitignore", "x\n")
-	paths = capture(head, head, paths)
+	paths = capture(head, paths)
 	if !reflect.DeepEqual(files, map[string]string{"a": "base a", "b": "base b", "c": "base c", "untouched": "base"}) ||
 		len(paths) != 0 || len(changes) != 3 || !changes["x"].Deleted {
 		t.Fatalf("return to HEAD files=%v paths=%v changes=%v", files, paths, changes)
@@ -68,9 +71,8 @@ func TestReadWorktreeChanges(t *testing.T) {
 	write("c", "committed c")
 	run("add", "a", "c")
 	run("commit", "-qm", "next")
-	nextHead := run("rev-parse", "HEAD")
 	write("a", "latest a")
-	paths = capture(head, nextHead, paths)
+	paths = capture(head, paths)
 	if !reflect.DeepEqual(files, map[string]string{"a": "latest a", "b": "base b", "c": "committed c", "untouched": "base"}) ||
 		!reflect.DeepEqual(paths, []string{"a"}) || len(changes) != 2 ||
 		string(changes["a"].Content) != "latest a" || string(changes["c"].Content) != "committed c" {

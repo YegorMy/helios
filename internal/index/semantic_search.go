@@ -16,8 +16,8 @@ type SemanticSearchRequest struct {
 	Shown source.ShownLines
 }
 
-func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, request SemanticSearchRequest) (WorktreeState, []semantic.Match, error) {
-	capture, err := s.CaptureWorktree(ctx, c, contract, func(string, []byte) error { return nil })
+func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, tree source.Worktree, request SemanticSearchRequest) (WorktreeState, []semantic.Match, error) {
+	capture, err := s.captureWorktree(ctx, c, contract, tree, func(string, []byte) error { return nil })
 	if err != nil {
 		return WorktreeState{}, nil, err
 	}

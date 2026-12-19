@@ -113,7 +113,11 @@ func TestReadWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := map[string]Change{}
-	err = ReadWorktree(ctx, repo, selection, func(change Change) error {
+	tree, err := ScanWorktree(ctx, repo, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tree.Read(func(change Change) error {
 		if _, exists := changes[change.Path]; exists {
 			t.Fatalf("duplicate change for %q", change.Path)
 		}
@@ -152,7 +156,7 @@ func TestReadWorktree(t *testing.T) {
 	}
 	stop := errors.New("stop")
 	calls := 0
-	err = ReadWorktree(ctx, repo, selection, func(Change) error {
+	err = tree.Read(func(Change) error {
 		calls++
 		return stop
 	})
@@ -163,20 +167,14 @@ func TestReadWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ReadWorktree(ctx, repo, linkRoot, func(Change) error {
-		t.Fatal("unexpected change")
-		return nil
-	}); err == nil {
+	if _, err := ScanWorktree(ctx, repo, linkRoot); err == nil {
 		t.Fatal("expected error for symlink root")
 	}
 	missingRoot, err := Select("missing", nil, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ReadWorktree(ctx, repo, missingRoot, func(Change) error {
-		t.Fatal("unexpected change")
-		return nil
-	}); err == nil {
+	if _, err := ScanWorktree(ctx, repo, missingRoot); err == nil {
 		t.Fatal("expected error for missing root")
 	}
 }
@@ -208,7 +206,11 @@ func TestReadWorktreeModifyDeleteConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := map[string]Change{}
-	err = ReadWorktree(context.Background(), repo, selection, func(change Change) error {
+	tree, err := ScanWorktree(context.Background(), repo, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tree.Read(func(change Change) error {
 		if _, exists := changes[change.Path]; exists {
 			t.Fatalf("duplicate change for %q", change.Path)
 		}
