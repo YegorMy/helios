@@ -276,35 +276,101 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		}
 		return a.hit.Symbol < b.hit.Symbol
 	})
-	hits := []Hit{}
 	for _, c := range candidates {
-		if len(hits) == 6 {
-			break
-		}
 		sort.Slice(c.reasons, func(i, j int) bool {
 			return reasonKey(c.reasons[i]) < reasonKey(c.reasons[j])
 		})
-		hit := c.hit
-		hit.Reasons = []Reason{}
-		last := ""
-		for _, reason := range c.reasons {
-			key := reasonKey(reason)
-			if key == last {
-				continue
+	}
+
+	selected := []Hit{}
+	indices := []int{}
+	add := func(i int, reason Reason) bool {
+		pos := sort.SearchInts(indices, i)
+		newHit := pos == len(indices) || indices[pos] != i
+		if newHit {
+			if len(selected) == 6 {
+				return false
 			}
-			last = key
-			hit.Reasons = append(hit.Reasons, reason)
-			trial := append(hits, hit)
-			data, _ := json.Marshal(trial)
-			if utf8.RuneCount(data) > 3000 {
-				hit.Reasons = hit.Reasons[:len(hit.Reasons)-1]
+			indices = append(indices, 0)
+			copy(indices[pos+1:], indices[pos:])
+			indices[pos] = i
+			selected = append(selected, Hit{})
+			copy(selected[pos+1:], selected[pos:])
+			selected[pos] = candidates[i].hit
+		} else {
+			for _, existing := range selected[pos].Reasons {
+				if reasonKey(existing) == reasonKey(reason) {
+					return true
+				}
 			}
 		}
-		if len(hit.Reasons) > 0 {
-			hits = append(hits, hit)
+		selected[pos].Reasons = append(selected[pos].Reasons, reason)
+		data, _ := json.Marshal(selected)
+		if utf8.RuneCount(data) > 3000 {
+			if newHit {
+				indices = append(indices[:pos], indices[pos+1:]...)
+				selected = append(selected[:pos], selected[pos+1:]...)
+			} else {
+				selected[pos].Reasons = selected[pos].Reasons[:len(selected[pos].Reasons)-1]
+			}
+			return false
+		}
+		return true
+	}
+
+	reserve := func(kind string) {
+		for i, c := range candidates {
+			for _, reason := range c.reasons {
+				match := kind == "exact" && c.rank == 3 && (reason.Kind == "definition" || reason.Kind == "file") ||
+					kind == reason.Kind
+				if match && add(i, reason) {
+					return
+				}
+			}
 		}
 	}
-	return hits
+	reserve("exact")
+	reserve("calls")
+	reserve("similarity")
+	for i, c := range candidates {
+		if len(selected) == 6 {
+			break
+		}
+		pos := sort.SearchInts(indices, i)
+		if pos < len(indices) && indices[pos] == i {
+			continue
+		}
+		for _, reason := range c.reasons {
+			if add(i, reason) {
+				break
+			}
+		}
+	}
+	for pos, i := range indices {
+		for _, reason := range candidates[i].reasons {
+			sameKind := false
+			for _, existing := range selected[pos].Reasons {
+				if existing.Source == reason.Source && existing.Kind == reason.Kind {
+					sameKind = true
+					break
+				}
+			}
+			if !sameKind {
+				add(i, reason)
+			}
+		}
+	}
+	for _, i := range indices {
+		for _, reason := range candidates[i].reasons {
+			add(i, reason)
+		}
+	}
+	for i := range selected {
+		sort.Slice(selected[i].Reasons, func(a, b int) bool {
+			return reasonKey(selected[i].Reasons[a]) < reasonKey(selected[i].Reasons[b])
+		})
+	}
+	return selected
 }
 
 func reasonKey(reason Reason) string {
