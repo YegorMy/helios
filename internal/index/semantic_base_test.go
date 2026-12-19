@@ -13,7 +13,7 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func semanticFixture(t *testing.T, repo string) (Store, semantic.Profile, *[]string, func(context.Context, []string) ([][]float32, error)) {
+func semanticFixture(t *testing.T, repo string) (Store, semantic.Profile, *[]string, EmbedFunc) {
 	t.Helper()
 	selection, err := source.Select(".", nil, source.DefaultMaxFileBytes)
 	if err != nil {
@@ -53,12 +53,11 @@ func TestSemanticBaseCommitSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store, p, recorded, embed := semanticFixture(t, repo)
-	profile := &p
-	if _, err := store.AdvanceSemanticBase(ctx, db, a, "", *profile, embed); err == nil || len(*recorded) != 0 {
+	store, profile, recorded, embed := semanticFixture(t, repo)
+	if _, err := store.AdvanceSemanticBase(ctx, db, a, "", profile, embed); err == nil || len(*recorded) != 0 {
 		t.Fatalf("advance without base: inputs=%q err=%v", *recorded, err)
 	}
-	first, err := store.BuildSemanticBase(ctx, db, a, "", *profile, embed)
+	first, err := store.BuildSemanticBase(ctx, db, a, "", profile, embed)
 	wantA := []string{
 		"# a.md\n# Lines 1-1\n\nfirst line",
 		"# a.md\n# Lines 2-2\n\nold second",
@@ -70,10 +69,10 @@ func TestSemanticBaseCommitSequence(t *testing.T) {
 	*recorded = nil
 	different := store
 	different.MaxFileBytes--
-	if _, err := different.AdvanceSemanticBase(ctx, db, b, "", *profile, embed); err == nil || len(*recorded) != 0 {
+	if _, err := different.AdvanceSemanticBase(ctx, db, b, "", profile, embed); err == nil || len(*recorded) != 0 {
 		t.Fatalf("advance with changed selection: inputs=%q err=%v", *recorded, err)
 	}
-	second, err := store.AdvanceSemanticBase(ctx, db, b, "", *profile, embed)
+	second, err := store.AdvanceSemanticBase(ctx, db, b, "", profile, embed)
 	wantB := []string{"# a.md\n# Lines 2-2\n\nnew second"}
 	if err != nil || second.Version != b || second.Found != 1 || second.New != 1 || second.EstimatedTokens != 8 || !reflect.DeepEqual(*recorded, wantB) {
 		t.Fatalf("B=%+v inputs=%q err=%v", second, *recorded, err)
@@ -100,7 +99,7 @@ func TestSemanticBaseCommitSequence(t *testing.T) {
 		t.Fatalf("walk=%+v err=%v", got, err)
 	}
 	*recorded = nil
-	unchanged, err := store.AdvanceSemanticBase(ctx, db, b, "", *profile, embed)
+	unchanged, err := store.AdvanceSemanticBase(ctx, db, b, "", profile, embed)
 	if err != nil || unchanged.Version != b || unchanged.Found != 0 || unchanged.New != 0 || unchanged.EstimatedTokens != 0 || len(*recorded) != 0 {
 		t.Fatalf("unchanged=%+v inputs=%q err=%v", unchanged, *recorded, err)
 	}
@@ -129,24 +128,10 @@ func TestSemanticWorktreeCommitSequence(t *testing.T) {
 	if err != nil || work.Version != a || work.ContentDigest == base.ContentDigest || work.Found != 1 || work.New != 1 || !reflect.DeepEqual(*inputs, wantInput) {
 		t.Fatalf("worktree=%+v inputs=%q err=%v", work, *inputs, err)
 	}
-	walk := func(name string, want []string) {
-		t.Helper()
-		var got []string
-		err := db.Walk(ctx, profile.Contract.ID(), name, func(o semantic.Occurrence, vector []float32) error {
-			if o.Path != "a.md" || o.StartLine != len(got)+1 || o.EndLine != o.StartLine || len(vector) != 16 {
-				t.Errorf("occurrence=%+v vector dimensions=%d", o, len(vector))
-			}
-			got = append(got, o.Text)
-			return nil
-		})
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("walk %q=%q want=%q err=%v", name, got, want, err)
-		}
-	}
 	old := []string{"first line", "old second"}
 	updated := []string{"first line", "new second"}
-	walk("", old)
-	walk(address.String(), updated)
+	walkSemantic(t, ctx, db, profile, "", "a.md", old)
+	walkSemantic(t, ctx, db, profile, address.String(), "a.md", updated)
 	view, err := db.View(ctx, profile.Contract, address.String())
 	if err != nil || view.Version != a || view.ContentDigest != work.ContentDigest || !reflect.DeepEqual(view.WorktreePaths, []string{"a.md"}) {
 		t.Fatalf("dirty view=%+v err=%v", view, err)
@@ -166,8 +151,8 @@ func TestSemanticWorktreeCommitSequence(t *testing.T) {
 	if err != nil || len(maintained) != 2 || maintained[1].Name != address.String() || !reflect.DeepEqual(maintained[1].Owners, []string{"owner-1", "owner-2"}) || maintained[1].CacheAt != nil {
 		t.Fatalf("maintenance=%+v err=%v", maintained, err)
 	}
-	walk(address.String(), updated)
-	walk("", old)
+	walkSemantic(t, ctx, db, profile, address.String(), "a.md", updated)
+	walkSemantic(t, ctx, db, profile, "", "a.md", old)
 
 	*inputs = nil
 	advanced, err := store.AdvanceSemanticBase(ctx, db, b, "", profile, embed)
@@ -178,6 +163,89 @@ func TestSemanticWorktreeCommitSequence(t *testing.T) {
 	if err != nil || view.Version != b || view.ContentDigest != clean.ContentDigest {
 		t.Fatalf("base view=%+v err=%v", view, err)
 	}
-	walk("", updated)
-	walk(address.String(), updated)
+	walkSemantic(t, ctx, db, profile, "", "a.md", updated)
+	walkSemantic(t, ctx, db, profile, address.String(), "a.md", updated)
+}
+
+func walkSemantic(t *testing.T, ctx context.Context, db *catalog.Catalog, profile semantic.Profile, name, path string, want []string) {
+	t.Helper()
+	var got []string
+	err := db.Walk(ctx, profile.Contract.ID(), name, func(o semantic.Occurrence, vector []float32) error {
+		if o.Path != path || o.StartLine != len(got)+1 || o.EndLine != o.StartLine || len(vector) != 16 {
+			t.Errorf("occurrence=%+v vector dimensions=%d", o, len(vector))
+		}
+		got = append(got, o.Text)
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("walk %q=%q want=%q err=%v", name, got, want, err)
+	}
+}
+
+func TestSemanticCommitRefSequence(t *testing.T) {
+	root, repo, write, commit := captureFixture(t)
+	write("a.md", "text A")
+	a := commit("A")
+	ctx := context.Background()
+	db, err := catalog.Create(ctx, filepath.Join(root, "catalog.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, profile, inputs, embed := semanticFixture(t, repo)
+	worktree, _, err := source.ResolveWorktreeSource(ctx, repo)
+	if err != nil || worktree.Ref == "" {
+		t.Fatalf("worktree=%+v err=%v", worktree, err)
+	}
+	if _, _, err := store.UpdateSemanticCommit(ctx, db, a, "owner", "", profile, embed); err == nil || len(*inputs) != 0 {
+		t.Fatalf("missing base: inputs=%q err=%v", *inputs, err)
+	}
+	base, err := store.BuildSemanticBase(ctx, db, a, "", profile, embed)
+	if err != nil || base.Version != a || base.New != 1 || !reflect.DeepEqual(*inputs, []string{"# a.md\n# Lines 1-1\n\ntext A"}) {
+		t.Fatalf("base=%+v inputs=%q err=%v", base, *inputs, err)
+	}
+	write("a.md", "text B")
+	b := commit("B")
+	*inputs = nil
+	different := store
+	different.MaxFileBytes--
+	if _, _, err := different.UpdateSemanticCommit(ctx, db, b, "owner", "", profile, embed); err == nil || len(*inputs) != 0 {
+		t.Fatalf("changed selection: inputs=%q err=%v", *inputs, err)
+	}
+	commitAddress, commitBuild, err := store.UpdateSemanticCommit(ctx, db, b, "commit-owner", "", profile, embed)
+	if err != nil || commitAddress.Kind != source.CommitAddress || commitAddress.Commit != b || commitBuild.Version != b || commitBuild.Found != 0 || commitBuild.New != 1 || !reflect.DeepEqual(*inputs, []string{"# a.md\n# Lines 1-1\n\ntext B"}) {
+		t.Fatalf("commit=%+v build=%+v inputs=%q err=%v", commitAddress, commitBuild, *inputs, err)
+	}
+	*inputs = nil
+	refAddress, refBuild, err := store.UpdateSemanticRef(ctx, db, worktree.Ref, "ref-owner", "", profile, embed)
+	if err != nil || refAddress.Kind != source.RefAddress || refAddress.Ref != worktree.Ref || refAddress == commitAddress || refBuild.Version != b || refBuild.Found != 1 || refBuild.New != 0 || len(*inputs) != 0 {
+		t.Fatalf("ref=%+v build=%+v inputs=%q err=%v", refAddress, refBuild, *inputs, err)
+	}
+	write("a.md", "text C")
+	c := commit("C")
+	write("a.md", "uncommitted text")
+	*inputs = nil
+	nextAddress, next, err := store.UpdateSemanticRef(ctx, db, worktree.Ref, "ref-owner-2", "", profile, embed)
+	if err != nil || nextAddress != refAddress || next.Version != c || next.Found != 0 || next.New != 1 || !reflect.DeepEqual(*inputs, []string{"# a.md\n# Lines 1-1\n\ntext C"}) {
+		t.Fatalf("next=%+v build=%+v inputs=%q err=%v", nextAddress, next, *inputs, err)
+	}
+	for name, version := range map[string]string{"": a, commitAddress.String(): b, refAddress.String(): c} {
+		view, err := db.View(ctx, profile.Contract, name)
+		if err != nil || view.Version != version || len(view.WorktreePaths) != 0 {
+			t.Fatalf("view %q=%+v err=%v", name, view, err)
+		}
+	}
+	walkSemantic(t, ctx, db, profile, "", "a.md", []string{"text A"})
+	walkSemantic(t, ctx, db, profile, commitAddress.String(), "a.md", []string{"text B"})
+	walkSemantic(t, ctx, db, profile, refAddress.String(), "a.md", []string{"text C"})
+	maintained, err := db.Maintenance(ctx, time.Time{})
+	if err != nil || len(maintained) != 3 {
+		t.Fatalf("maintenance=%+v err=%v", maintained, err)
+	}
+	for _, view := range maintained {
+		if view.Name == refAddress.String() && !reflect.DeepEqual(view.Owners, []string{"ref-owner", "ref-owner-2"}) {
+			t.Fatalf("ref owners=%q", view.Owners)
+		}
+	}
+	t.Logf("A=%s B=%s C=%s commit=%s ref=%s", a, b, c, commitAddress.String(), refAddress.String())
 }

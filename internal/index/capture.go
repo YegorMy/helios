@@ -76,7 +76,6 @@ func (s Store) CaptureDelta(ctx context.Context, c *catalog.Catalog, contract se
 		return catalog.Delta{}, err
 	}
 	delta.Version = version
-	delta.WorktreePaths = nil
 	return delta, nil
 }
 
