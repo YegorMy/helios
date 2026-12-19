@@ -2,9 +2,11 @@ package source
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -72,6 +74,14 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	files := make(map[string][]byte)
+	sha, err := ReadCommit(context.Background(), repo, selected, selection, func(path string, content []byte) error {
+		files[path] = content
+		return nil
+	})
+	if err != nil || sha != selected {
+		t.Fatalf("ReadCommit sha=%q err=%v", sha, err)
+	}
 	err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
 		if sha != selected || prefix != "web/" {
 			t.Fatalf("sha=%s prefix=%q", sha, prefix)
@@ -107,15 +117,58 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 				t.Fatalf("%s content mismatch: len=%d err=%v", name, len(got), err)
 			}
 		}
+		graphFiles := make(map[string][]byte)
+		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			graphFiles[prefix+filepath.ToSlash(rel)] = content
+			return nil
+		})
+		if err != nil || !reflect.DeepEqual(files, graphFiles) {
+			t.Fatalf("direct and graph files differ: direct=%d graph=%d err=%v", len(files), len(graphFiles), err)
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop := errors.New("stop reading")
+	calls := 0
+	_, err = ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
+		calls++
+		return stop
+	})
+	if !errors.Is(err, stop) || calls != 1 {
+		t.Fatalf("receiver err=%v calls=%d", err, calls)
+	}
+	_, _, err = listCommit(context.Background(), repo, "not-a-tree", selection)
+	if err == nil || !strings.Contains(err.Error(), "not-a-tree") {
+		t.Fatalf("ls-tree error missing stderr: %v", err)
+	}
 	for _, sourceRoot := range []string{"filtered", "links"} {
 		selection, err := Select(sourceRoot, nil, DefaultMaxFileBytes)
 		if err != nil {
 			t.Fatal(err)
+		}
+		count := 0
+		sha, err := ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
+			count++
+			return nil
+		})
+		if err != nil || sha != selected || count != 0 {
+			t.Fatalf("sourceRoot=%q sha=%q count=%d err=%v", sourceRoot, sha, count, err)
 		}
 		err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
 			entries, err := os.ReadDir(root)
@@ -133,6 +186,12 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		selection, err := Select(sourceRoot, nil, DefaultMaxFileBytes)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if _, err := ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
+			t.Fatal("unexpected file")
+			return nil
+		}); err == nil {
+			t.Fatalf("sourceRoot=%q: expected error", sourceRoot)
 		}
 		err = WithCommit(context.Background(), repo, selected, selection, func(string, string, string) error {
 			called = true
@@ -218,10 +277,17 @@ func TestWithCommitEmptyRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resolved, err := ReadCommit(context.Background(), repo, "", selection, func(string, []byte) error {
+		t.Fatal("unexpected file")
+		return nil
+	})
+	if err != nil || resolved == "" {
+		t.Fatalf("ReadCommit sha=%q err=%v", resolved, err)
+	}
 	err = WithCommit(context.Background(), repo, "", selection, func(root, prefix, sha string) error {
 		called = true
 		entries, err := os.ReadDir(root)
-		if err != nil || len(entries) != 0 || prefix != "" || sha == "" {
+		if err != nil || len(entries) != 0 || prefix != "" || sha != resolved {
 			t.Fatalf("entries=%v prefix=%q sha=%q err=%v", entries, prefix, sha, err)
 		}
 		return nil

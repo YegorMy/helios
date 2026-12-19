@@ -77,17 +77,9 @@ func SelectRoot(sourceRoot string) (string, error) {
 	return rel, nil
 }
 
-// WithCommit materializes regular files from revision/sourceRoot for the duration of use.
+// WithCommit materializes selected files for the duration of use.
 func WithCommit(ctx context.Context, repo, revision string, selection Selection, use func(root, prefix, sha string) error) error {
 	rel := selection.SourceRoot
-	sha, err := ResolveCommit(ctx, repo, revision)
-	if err != nil {
-		return err
-	}
-	args := []string{"-C", repo, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha}
-	if rel != "." {
-		args = append(args, "--", filepath.ToSlash(rel))
-	}
 	base, err := os.MkdirTemp("", "helios-source-")
 	if err != nil {
 		return err
@@ -106,16 +98,57 @@ func WithCommit(ctx context.Context, repo, revision string, selection Selection,
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
+	sha, err := ReadCommit(ctx, repo, revision, selection, func(path string, content []byte) error {
+		dest := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, prefix)))
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			return err
+		}
+		return os.WriteFile(dest, content, 0600)
+	})
+	if err != nil {
+		return err
+	}
+	return use(root, prefix, sha)
+}
+
+// ReadCommit calls receive with repository-relative paths and unmodified file bytes.
+func ReadCommit(ctx context.Context, repo, revision string, selection Selection, receive func(path string, content []byte) error) (string, error) {
+	sha, err := ResolveCommit(ctx, repo, revision)
+	if err != nil {
+		return "", err
+	}
+	ids, paths, err := listCommit(ctx, repo, sha, selection)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) > 0 {
+		if err := readBatch(ctx, repo, ids, paths, receive); err != nil {
+			return "", err
+		}
+	}
+	return sha, nil
+}
+
+func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]string, []string, error) {
+	rel := selection.SourceRoot
+	prefix := ""
+	args := []string{"-C", repo, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha}
+	if rel != "." {
+		prefix = filepath.ToSlash(rel) + "/"
+		args = append(args, "--", filepath.ToSlash(rel))
+	}
 	var ids []string
 	var paths []string
 	foundDir := rel == "."
 	cmd := exec.CommandContext(ctx, "git", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("git ls-tree: %w", err)
+		return nil, nil, fmt.Errorf("git ls-tree: %w", err)
 	}
 	reader := bufio.NewReader(stdout)
 	var treeErr error
@@ -150,14 +183,14 @@ func WithCommit(ctx context.Context, repo, revision string, selection Selection,
 		if size > selection.MaxFileBytes || selection.excludes(p) {
 			continue
 		}
+		relative := p
 		if rel != "." {
-			want := prefix
-			if !strings.HasPrefix(p, want) {
+			if !strings.HasPrefix(p, prefix) {
 				continue
 			}
-			p = strings.TrimPrefix(p, want)
+			relative = strings.TrimPrefix(p, prefix)
 		}
-		if excluded(p) {
+		if excluded(relative) {
 			continue
 		}
 		ids = append(ids, fields[2])
@@ -167,19 +200,14 @@ func WithCommit(ctx context.Context, repo, revision string, selection Selection,
 		_ = cmd.Process.Kill()
 	}
 	if err := cmd.Wait(); treeErr != nil {
-		return treeErr
+		return nil, nil, treeErr
 	} else if err != nil {
-		return fmt.Errorf("git ls-tree: %w", err)
+		return nil, nil, fmt.Errorf("git ls-tree: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if !foundDir {
-		return fmt.Errorf("source root %q is not a directory in revision %s", rel, sha)
+		return nil, nil, fmt.Errorf("source root %q is not a directory in revision %s", rel, sha)
 	}
-	if len(ids) > 0 {
-		if err := readBatch(ctx, repo, ids, paths, root); err != nil {
-			return err
-		}
-	}
-	return use(root, prefix, sha)
+	return ids, paths, nil
 }
 
 // ResolveCommit resolves a revision in the selected checkout.
@@ -194,7 +222,7 @@ func ResolveCommit(ctx context.Context, repo, revision string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func readBatch(ctx context.Context, repo string, ids, paths []string, root string) error {
+func readBatch(ctx context.Context, repo string, ids, paths []string, receive func(path string, content []byte) error) error {
 	var input strings.Builder
 	for _, id := range ids {
 		input.WriteString(id)
@@ -239,12 +267,7 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 		if bytes.IndexByte(content[:min(len(content), 8192)], 0) >= 0 || privateDocument(content) {
 			continue
 		}
-		dest := filepath.Join(root, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-			readErr = err
-			break
-		}
-		if err := os.WriteFile(dest, content, 0600); err != nil {
+		if err := receive(p, content); err != nil {
 			readErr = err
 			break
 		}
