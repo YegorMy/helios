@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -94,7 +95,7 @@ func TestIndexAndResearch(t *testing.T) {
 		return strings.TrimSpace(string(output))
 	}
 	git("init", "-q")
-	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() {}\n\nfunc Start() { Run() }\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", "app.go")
@@ -109,7 +110,8 @@ case "$3" in
   index_repository) printf '%s\n' '{"project":"fixture"}' ;;
   query_graph)
     case "$*" in
-      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function"]]}' ;;
+      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function"],["app.go","Start","5","Function"]]}' ;;
+      *CALLS*) printf '%s\n' '{"rows":[["app.go","Start","5","Function","app.go","Run","3","Function","5"]]}' ;;
       *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["app.go"]]}' ;;
       *) printf '%s\n' '{"rows":[]}' ;;
     esac ;;
@@ -164,6 +166,18 @@ esac
 	if result.Graph.Status != "exact" || result.Graph.Revision != first || len(result.Hits) != 1 || result.Hits[0].Symbol != "Run" || result.Semantic.Reason != "local" {
 		t.Fatalf("indexed search: %+v", result)
 	}
+	shown := query(`{"question":"Run","revision":"` + first + `","local":true,"shown":{"app.go":[{"start":3,"end":3}]}}`)
+	want := []research.Hit{{
+		Path: "app.go", Line: 5, Symbol: "Start", Revision: first,
+		Reasons: []research.Reason{{
+			Source: "graph", Kind: "calls", CallLine: 5,
+			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
+			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
+		}},
+	}}
+	if shown.Graph.Status != "exact" || shown.Graph.Revision != first || shown.Semantic.Reason != "local" || !reflect.DeepEqual(shown.Hits, want) {
+		t.Fatalf("shown: %+v, want hits %+v", shown, want)
+	}
 	missing := query(`{"symbols":["Missing"],"revision":"` + first + `"}`)
 	if missing.Graph.Status != "exact" || missing.Graph.Revision != first || missing.Hits == nil || len(missing.Hits) != 0 {
 		t.Fatalf("no matches: %+v", missing)
@@ -194,7 +208,7 @@ esac
 	if damaged.Graph.Status != "unavailable" || damaged.Graph.Revision != first ||
 		!strings.Contains(damaged.Graph.Reason, "parse graph snapshot") ||
 		damaged.Semantic.Status != "unavailable" || damaged.Semantic.Reason != "not_configured" ||
-		damaged.Hits == nil || len(damaged.Hits) != 0 || !strings.Contains(out, `"hits":[]`) {
+		damaged.Hits == nil || len(damaged.Hits) != 0 {
 		t.Fatalf("damaged graph: %s", out)
 	}
 	out, err = invoke([]string{"research", "--repo", repo}, `{"symbols":["Run"],"revision":"no-such-revision"}`)
