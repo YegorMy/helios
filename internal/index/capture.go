@@ -3,8 +3,10 @@ package index
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/YegorMy/helios/internal/catalog"
@@ -13,16 +15,12 @@ import (
 )
 
 func (s Store) captureSelection() (source.Selection, string, error) {
-	selection, err := source.Select(s.SourceRoot, s.Exclude, s.MaxFileBytes)
-	if err != nil {
-		return source.Selection{}, "", err
-	}
-	data, err := json.Marshal(selection)
+	data, err := json.Marshal(s.Selection)
 	if err != nil {
 		return source.Selection{}, "", err
 	}
 	sum := sha256.Sum256(data)
-	return selection, hex.EncodeToString(sum[:]), nil
+	return s.Selection, hex.EncodeToString(sum[:]), nil
 }
 
 func fileDigest(content []byte) string {
@@ -68,6 +66,55 @@ func (s Store) CaptureDelta(ctx context.Context, c *catalog.Catalog, contract se
 	if err != nil {
 		return catalog.Delta{}, err
 	}
+	var version string
+	delta, err := captureChanges(ctx, c, view, previousName, policy, receive, func(apply func(source.Change) error) error {
+		var err error
+		version, err = source.ReadDelta(ctx, s.Repo, view.Version, revision, selection, apply)
+		return err
+	})
+	if err != nil {
+		return catalog.Delta{}, err
+	}
+	delta.Version = version
+	delta.WorktreePaths = nil
+	return delta, nil
+}
+
+// CaptureWorktree prepares a new or existing view for this checkout and ref.
+func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, receive func(string, []byte) error) (source.Address, catalog.Delta, bool, error) {
+	address, head, err := source.ResolveWorktreeSource(ctx, s.Repo)
+	if err != nil {
+		return source.Address{}, catalog.Delta{}, false, err
+	}
+	selection, policy, err := s.captureSelection()
+	if err != nil {
+		return source.Address{}, catalog.Delta{}, false, err
+	}
+	name := address.String()
+	view, err := c.View(ctx, contract, name)
+	create := errors.Is(err, sql.ErrNoRows)
+	if create {
+		name = ""
+		view, err = c.View(ctx, contract, name)
+	}
+	if err != nil {
+		return source.Address{}, catalog.Delta{}, false, err
+	}
+	var paths []string
+	delta, err := captureChanges(ctx, c, view, name, policy, receive, func(apply func(source.Change) error) error {
+		var err error
+		paths, err = source.ReadWorktreeChanges(ctx, address.Root, view.Version, head, view.WorktreePaths, selection, apply)
+		return err
+	})
+	if err != nil {
+		return source.Address{}, catalog.Delta{}, false, err
+	}
+	delta.Version = head
+	delta.WorktreePaths = paths
+	return address, delta, create, nil
+}
+
+func captureChanges(ctx context.Context, c *catalog.Catalog, view catalog.View, previousName, policy string, receive func(string, []byte) error, read func(func(source.Change) error) error) (catalog.Delta, error) {
 	if policy != view.PolicyDigest {
 		return catalog.Delta{}, fmt.Errorf("selection policy differs from previous view")
 	}
@@ -78,7 +125,7 @@ func (s Store) CaptureDelta(ctx context.Context, c *catalog.Catalog, contract se
 	var sum [sha256.Size]byte
 	copy(sum[:], raw)
 	delta := catalog.Delta{View: view}
-	delta.Version, err = source.ReadDelta(ctx, s.Repo, view.Version, revision, selection, func(change source.Change) error {
+	err = read(func(change source.Change) error {
 		old, exists, err := c.FileDigest(ctx, view.FamilyID, previousName, change.Path)
 		if err != nil {
 			return err
