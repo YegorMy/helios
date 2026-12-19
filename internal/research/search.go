@@ -319,6 +319,11 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 	})
 	for _, c := range candidates {
 		sort.Slice(c.reasons, func(i, j int) bool {
+			a := c.reasons[i].Kind == "calls" && c.reasons[i].Change != ""
+			b := c.reasons[j].Kind == "calls" && c.reasons[j].Change != ""
+			if a != b {
+				return a
+			}
 			return reasonKey(c.reasons[i]) < reasonKey(c.reasons[j])
 		})
 	}
@@ -360,13 +365,6 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 	}
 
 	reserve := func(match func(sidedCandidate, Reason) bool) bool {
-		for _, i := range indices {
-			for _, reason := range candidates[i].reasons {
-				if match(candidates[i], reason) && add(i, reason) {
-					return true
-				}
-			}
-		}
 		for i, c := range candidates {
 			for _, reason := range c.reasons {
 				if match(c, reason) && add(i, reason) {

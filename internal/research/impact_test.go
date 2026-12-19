@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -107,10 +106,17 @@ func TestImpactCandidates(t *testing.T) {
 		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 1, EndLine: 2},
 		Score:      0.9,
 	}}, nil)
+	allowedLeft := append([]Reason(nil), wantLeft...)
+	for line := 10; line <= 19; line++ {
+		reason := wantLeft[2]
+		reason.CallLine = line
+		left[render].reasons = append(left[render].reasons, reason)
+		allowedLeft = append(allowedLeft, reason)
+	}
 	hits := firstScreen(left, right, false)
 	data, _ := json.Marshal(hits)
 	var renders []Hit
-	var git, similarity bool
+	var git, similarity, reservedLeft bool
 	for _, hit := range hits {
 		if len(hit.Reasons) == 0 {
 			t.Fatalf("address without reason: %+v", hit)
@@ -121,17 +127,20 @@ func TestImpactCandidates(t *testing.T) {
 		for _, reason := range hit.Reasons {
 			git = git || reason.Source == "git"
 			similarity = similarity || reason.Kind == "similarity"
+			reservedLeft = reservedLeft || hit.Path == "app.js" && hit.Symbol == "run" && hit.Line == 5 &&
+				hit.Revision == "before-sha" && reason.Kind == "calls" && reason.Change == "removed"
 		}
 	}
-	if len(hits) > 6 || utf8.RuneCount(data) > 3000 || !git || !similarity || len(renders) != 2 {
-		t.Fatalf("hits=%+v chars=%d git=%v similarity=%v renders=%+v", hits, utf8.RuneCount(data), git, similarity, renders)
+	if len(hits) > 6 || utf8.RuneCount(data) > 3000 || !git || !similarity || !reservedLeft || len(renders) != 2 {
+		t.Fatalf("hits=%+v chars=%d git=%v similarity=%v reservedLeft=%v renders=%+v", hits, utf8.RuneCount(data), git, similarity, reservedLeft, renders)
 	}
 	for i, want := range []struct {
 		sha, change, target string
-	}{{"before-sha", "removed", "app.js"}, {"after-sha", "added", "lib.js"}} {
-		found := false
+		line                int
+	}{{"before-sha", "removed", "app.js", 4}, {"after-sha", "touched", "app.js", 5}} {
+		found, touched := false, false
 		for _, reason := range renders[i].Reasons {
-			allowed := wantLeft
+			allowed := allowedLeft
 			if i == 1 {
 				allowed = wantRight
 			}
@@ -144,11 +153,14 @@ func TestImpactCandidates(t *testing.T) {
 			if !belongs {
 				t.Errorf("reason from wrong side: %+v", reason)
 			}
-			if reason.Kind == "calls" && reason.CallLine == 4 && reason.Change == want.change && reason.To != nil && reason.To.Path == want.target {
+			if reason.Kind == "calls" && reason.CallLine == want.line && reason.Change == want.change && reason.To != nil && reason.To.Path == want.target {
 				found = true
 			}
+			if reason.Kind == "calls" && reason.CallLine == 5 && reason.Change == "touched" && reason.To != nil && reason.To.Path == "app.js" && reason.To.Symbol == "run" {
+				touched = true
+			}
 		}
-		if renders[i].Revision != want.sha || renders[i].Worktree || !found {
+		if renders[i].Revision != want.sha || renders[i].Worktree || !found || i == 0 && !touched {
 			t.Errorf("render %d = %+v", i, renders[i])
 		}
 	}
@@ -169,24 +181,12 @@ func TestImpactCandidates(t *testing.T) {
 	sameData, _ := json.Marshal(sameHits)
 	t.Logf("same SHA: %d hits, %d JSON characters; replacement appears twice, Worktree only on B", len(sameHits), utf8.RuneCount(sameData))
 
-	t.Run("changed calls first", func(t *testing.T) {
-		a, b := make(map[End]*candidate), make(map[End]*candidate)
-		long := strings.Repeat("x", 2890)
-		bPath := strings.Repeat("b", 150)
-		addCandidate(a, revision, End{Path: long, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls"})
-		addCandidate(b, revision, End{Path: bPath, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls"})
-		addCandidate(b, revision, End{Path: bPath, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls", Change: "added"})
-		got := firstScreen(a, b, false)
-		if len(got) != 1 || got[0].Path != bPath || len(got[0].Reasons) == 0 || got[0].Reasons[0].Change != "added" {
-			t.Fatalf("changed call lost: %+v", got)
-		}
-	})
 	t.Run("git sides share budget", func(t *testing.T) {
 		a, b := make(map[End]*candidate), make(map[End]*candidate)
 		for i := 0; i < 7; i++ {
-			addCandidate(a, revision, End{Path: fmt.Sprintf("a%d", i)}, 0, 2, Reason{Source: "git", Kind: "modified"})
+			addCandidate(a, revision, End{Path: fmt.Sprintf("a%d", i)}, 0, 2, Reason{Source: "git", Kind: "deleted"})
 		}
-		addCandidate(b, revision, End{Path: "z"}, 0, 2, Reason{Source: "git", Kind: "modified"})
+		addCandidate(b, revision, End{Path: "z"}, 0, 2, Reason{Source: "git", Kind: "added"})
 		got := firstScreen(a, b, false)
 		if len(got) != 6 || got[5].Path != "z" {
 			t.Fatalf("missing git side: %+v", got)
