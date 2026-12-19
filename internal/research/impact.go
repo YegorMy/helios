@@ -69,12 +69,7 @@ func addImpactEdges(groups map[End]*candidate, sha string, g *graph.Graph, chang
 			affected[i] = true
 		}
 	}
-	seen := make(map[graph.Edge]bool)
 	for _, edge := range g.Edges {
-		if seen[edge] {
-			continue
-		}
-		seen[edge] = true
 		change := changes[edge]
 		rank := 1
 		if change == "" {

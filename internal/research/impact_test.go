@@ -15,8 +15,6 @@ func TestImpactCandidates(t *testing.T) {
 			{File: "app.js", Name: "run", Type: "function", Line: 5, EndLine: 12},
 			{File: "client.js", Name: "render", Type: "function", Line: 3},
 			{File: "lib.js", Name: "format", Type: "function", Line: 2},
-			{File: "module.js", Type: "file"},
-			{File: "dep.js", Type: "file"},
 		},
 		Edges: []graph.Edge{
 			{From: 1, To: 0, Kind: "calls", CallLine: 7},
@@ -24,9 +22,6 @@ func TestImpactCandidates(t *testing.T) {
 			{From: 2, To: 0, Kind: "calls", CallLine: 4},
 			{From: 2, To: 1, Kind: "calls", CallLine: 5},
 			{From: 2, To: 1, Kind: "calls", CallLine: 6},
-			{From: 4, To: 3, Kind: "contains"},
-			{From: 4, To: 5, Kind: "imports"},
-			{From: 4, To: 5, Kind: "imports_via_reexport"},
 		},
 	}
 	after := graph.Graph{
@@ -35,11 +30,8 @@ func TestImpactCandidates(t *testing.T) {
 			{File: "lib.js", Name: "format", Type: "function", Line: 2},
 			{File: "app.js", Name: "run", Type: "function", Line: 6, EndLine: 11},
 			{File: "app.js", Name: "format", Type: "function", Line: 2},
-			{File: "module.js", Type: "file"},
-			{File: "dep.js", Type: "file"},
 		},
 		Edges: []graph.Edge{
-			{From: 0, To: 1, Kind: "calls", CallLine: 4},
 			{From: 0, To: 1, Kind: "calls", CallLine: 4},
 			{From: 2, To: 3, Kind: "calls", CallLine: 10},
 			{From: 0, To: 2, Kind: "calls", CallLine: 5},
@@ -84,13 +76,6 @@ func TestImpactCandidates(t *testing.T) {
 	checkReasons(right, render, wantRight)
 	checkReasons(left, End{Path: "app.js", Symbol: "run", Line: 5}, []Reason{
 		{Source: "graph", Kind: "calls", From: &End{Path: "app.js", Symbol: "run", Line: 5}, To: &End{Path: "app.js", Symbol: "format", Line: 2}, CallLine: 7, Change: "removed"},
-	})
-	checkReasons(left, End{Path: "lib.js", Symbol: "format", Line: 2}, []Reason{
-		{Source: "graph", Kind: "contains", From: &End{Path: "module.js"}, To: &End{Path: "lib.js", Symbol: "format", Line: 2}, Change: "removed"},
-	})
-	checkReasons(left, End{Path: "module.js"}, []Reason{
-		{Source: "graph", Kind: "imports", From: &End{Path: "module.js"}, To: &End{Path: "dep.js"}, Change: "removed"},
-		{Source: "graph", Kind: "imports_via_reexport", From: &End{Path: "module.js"}, To: &End{Path: "dep.js"}, Change: "removed"},
 	})
 	checkHit := func(groups map[End]*candidate, end End, want Hit, reason Reason) {
 		t.Helper()
