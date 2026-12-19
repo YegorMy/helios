@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,7 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	const want = "Usage:\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
+	const want = "Usage:\n  helios config-path --repo DIR\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
 	for _, args := range [][]string{{"--help"}, {"research", "--help"}} {
 		var out bytes.Buffer
 		if err := run(context.Background(), args, strings.NewReader(""), &out); err != nil || out.String() != want {
@@ -33,6 +35,7 @@ func TestInvalidArguments(t *testing.T) {
 		{[]string{"index"}, "--repo is required"},
 		{[]string{"research"}, "--repo is required"},
 		{[]string{"mcp"}, "--repo is required"},
+		{[]string{"config-path"}, "--repo is required"},
 		{[]string{"index", "--repo", "repo"}, "--cbm is required"},
 		{[]string{"research", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
 		{[]string{"mcp", "--repo", "repo", "--revision", "HEAD"}, "flag provided but not defined"},
@@ -67,6 +70,7 @@ func TestCLIExit(t *testing.T) {
 func TestIndexAndResearch(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -164,10 +168,57 @@ esac
 	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
 		t.Fatalf("index HEAD JSON %q: %v", out, err)
 	}
-	for _, input := range []string{"", "{", "{} {}", `{"symbols":["Run"]} trailing`, `{}`} {
+	for _, input := range []string{"", "{", "{} {}", `{"symbols":["Run"]} trailing`, `{}`, `{"symbols":["Run"],"revison":"HEAD"}`} {
 		out, err := invoke([]string{"research", "--repo", repo}, input)
 		if err == nil || out != "" {
 			t.Errorf("input %q: output=%q error=%v", input, out, err)
+		}
+	}
+}
+
+func TestConfigPath(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo := filepath.Join(base, "repo")
+	subdir := filepath.Join(repo, "web")
+	if err := os.MkdirAll(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"config-path", "--repo", repo}, strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimSuffix(out.String(), "\n")
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(path, filepath.Join(configDir, "helios", "projects")+string(filepath.Separator)) || out.String() != path+"\n" {
+		t.Fatalf("config-path output: %q", out.String())
+	}
+	common, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := sha256.Sum256([]byte(common))
+	if want := filepath.Join(configDir, "helios", "projects", fmt.Sprintf("%x.json", id)); path != want {
+		t.Fatalf("config path=%q want=%q", path, want)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("config-path created settings directory: %v", err)
+	}
+	for _, command := range []string{"config-path", "research"} {
+		out.Reset()
+		err = run(context.Background(), []string{command, "--repo", subdir}, strings.NewReader("{}"), &out)
+		if err == nil || !strings.Contains(err.Error(), "checkout root") || out.Len() != 0 {
+			t.Fatalf("%s subdirectory: output=%q error=%v", command, out.String(), err)
 		}
 	}
 }
