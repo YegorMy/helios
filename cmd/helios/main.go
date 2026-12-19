@@ -18,11 +18,13 @@ import (
 
 const usage = `Usage:
   helios config-path --repo DIR
+  helios cleanup --repo DIR [--execute]
   helios index --repo DIR --cbm PATH [--revision REV]
   helios research --repo DIR
   helios mcp --repo DIR
 
 config-path prints the location of this project's optional JSON settings.
+Cleanup prints a plan. Only --execute applies it.
 
 Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
 MCP serves research_code over stdio. Neither search command builds an index.
@@ -44,13 +46,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "config-path" && command != "index" && command != "research" && command != "mcp" {
+	if command != "config-path" && command != "cleanup" && command != "index" && command != "research" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	repo := flags.String("repo", "", "")
 	var cbm, revision *string
+	var execute *bool
+	if command == "cleanup" {
+		execute = flags.Bool("execute", false, "")
+	}
 	if command == "index" {
 		cbm = flags.String("cbm", "", "")
 		revision = flags.String("revision", "", "")
@@ -82,6 +88,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	store, err := index.Open(ctx, *repo)
 	if err != nil {
 		return err
+	}
+	if command == "cleanup" {
+		plan, err := store.Cleanup(ctx, *execute)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(struct {
+			Executed bool                  `json:"executed"`
+			Plan     index.MaintenancePlan `json:"plan"`
+		}{Executed: *execute, Plan: plan})
 	}
 	if command == "index" {
 		path, err := filepath.Abs(*cbm)

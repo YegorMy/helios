@@ -22,27 +22,52 @@ const (
 )
 
 type MaintenanceCounts struct {
-	Snapshots   int
-	Occurrences int64
+	Snapshots   int   `json:"snapshots"`
+	Occurrences int64 `json:"occurrences"`
 }
 
 type MaintenanceDecision struct {
-	FamilyID            string
-	Name                string
-	Reasons             []MaintenanceReason
-	RemoveCache         bool
-	RemoveOwners        []string
-	RemainingCache      bool
-	RemainingOwners     []string
-	UnknownOwners       []string
-	Removed             bool
-	ReleasedOccurrences int64
+	FamilyID            string              `json:"family_id"`
+	Name                string              `json:"name"`
+	Reasons             []MaintenanceReason `json:"reasons"`
+	RemoveCache         bool                `json:"remove_cache"`
+	RemoveOwners        []string            `json:"remove_owners"`
+	RemainingCache      bool                `json:"remaining_cache"`
+	RemainingOwners     []string            `json:"remaining_owners"`
+	UnknownOwners       []string            `json:"unknown_owners"`
+	Removed             bool                `json:"removed"`
+	ReleasedOccurrences int64               `json:"released_occurrences"`
 }
 
 type MaintenancePlan struct {
-	Views     []MaintenanceDecision
-	Remove    MaintenanceCounts
-	Remaining MaintenanceCounts
+	Views     []MaintenanceDecision `json:"views"`
+	Remove    MaintenanceCounts     `json:"remove"`
+	Remaining MaintenanceCounts     `json:"remaining"`
+}
+
+func (s Store) Cleanup(ctx context.Context, execute bool) (MaintenancePlan, error) {
+	path, days, err := s.Storage()
+	if err != nil {
+		return MaintenancePlan{}, err
+	}
+	if path == "" {
+		return MaintenancePlan{}, fmt.Errorf("storage is not configured")
+	}
+	c, err := catalog.Open(ctx, path)
+	if err != nil {
+		return MaintenancePlan{}, fmt.Errorf("open storage %q: %w", path, err)
+	}
+	defer c.Close()
+	plan, err := PlanMaintenance(ctx, s.Repo, c, time.Now().UTC().AddDate(0, 0, -days))
+	if err != nil {
+		return MaintenancePlan{}, err
+	}
+	if execute {
+		if err := ApplyMaintenance(ctx, c, plan); err != nil {
+			return MaintenancePlan{}, err
+		}
+	}
+	return plan, nil
 }
 
 // PlanMaintenance describes changes without removing retention bases or data.

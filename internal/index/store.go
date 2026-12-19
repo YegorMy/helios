@@ -125,9 +125,6 @@ func (s Store) Storage() (string, int, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(s.storage))
 	decoder.DisallowUnknownFields()
-	if string(s.storage) == "null" {
-		return "", 0, fmt.Errorf("storage must be an object")
-	}
 	if err := decoder.Decode(&config); err != nil {
 		return "", 0, fmt.Errorf("parse storage: %w", err)
 	}
