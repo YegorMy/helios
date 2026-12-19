@@ -299,13 +299,14 @@ func (c *Catalog) Walk(ctx context.Context, familyID, name string, visit func(se
 	if err := c.requireView(ctx, familyID, name); err != nil {
 		return err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT o.path, o.start_line, o.end_line, o.text,
+	selectRows := `SELECT o.path, o.ordinal, o.start_line, o.end_line, o.text,
 o.language, o.kind, o.scope, o.key, v.value FROM occurrences o
-JOIN vectors v ON v.family = o.family AND v.key = o.key
-WHERE o.family = ? AND (o.view = ? OR
-(o.view = '' AND ? != '' AND NOT EXISTS
- (SELECT 1 FROM files d WHERE d.family = o.family AND d.view = ? AND d.path = o.path)))
-ORDER BY o.path, o.ordinal`, familyID, name, name, name)
+JOIN vectors v ON v.family = o.family AND v.key = o.key `
+	rows, err := c.db.QueryContext(ctx, selectRows+`WHERE o.family = ?1 AND o.view = ?2
+UNION ALL
+`+selectRows+`WHERE o.family = ?1 AND o.view = '' AND ?2 != '' AND NOT EXISTS
+ (SELECT 1 FROM files d WHERE d.family = o.family AND d.view = ?2 AND d.path = o.path)
+ORDER BY 1, 2`, familyID, name)
 	if err != nil {
 		return err
 	}
@@ -313,7 +314,8 @@ ORDER BY o.path, o.ordinal`, familyID, name, name, name)
 	for rows.Next() {
 		var o semantic.Occurrence
 		var key, value []byte
-		if err := rows.Scan(&o.Path, &o.StartLine, &o.EndLine, &o.Text, &o.Language, &o.Kind, &o.Scope, &key, &value); err != nil {
+		var ordinal int
+		if err := rows.Scan(&o.Path, &ordinal, &o.StartLine, &o.EndLine, &o.Text, &o.Language, &o.Kind, &o.Scope, &key, &value); err != nil {
 			return err
 		}
 		if len(key) != len(o.Key) || len(value)%4 != 0 {
