@@ -59,7 +59,7 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	if err != nil {
 		return unavailable(fmt.Sprintf("semantic query: %v", err))
 	}
-	request := index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown}
+	request := index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown, Filter: embedder.MatchWords(question)}
 	var coverage Coverage
 	var matches []semantic.Match
 	if target.tree != nil {
