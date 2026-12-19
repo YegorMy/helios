@@ -24,7 +24,7 @@ type Coverage struct {
 
 type Hit struct {
 	Path     string   `json:"path"`
-	Line     int      `json:"line"`
+	Line     int      `json:"line,omitempty"`
 	Symbol   string   `json:"symbol,omitempty"`
 	Revision string   `json:"revision"`
 	Reasons  []Reason `json:"reasons"`
