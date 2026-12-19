@@ -254,7 +254,7 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, receive fu
 			readErr = err
 			break
 		}
-		if bytes.IndexByte(content[:min(len(content), 8192)], 0) >= 0 || privateDocument(content) {
+		if excludedContent(content) {
 			if skip != nil {
 				if err := skip(p); err != nil {
 					readErr = err
@@ -277,6 +277,10 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, receive fu
 		return fmt.Errorf("git cat-file: %w", err)
 	}
 	return nil
+}
+
+func excludedContent(content []byte) bool {
+	return bytes.IndexByte(content[:min(len(content), 8192)], 0) >= 0 || privateDocument(content)
 }
 
 var privacyMarker = regexp.MustCompile(`^(?:[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)|#[ \t]*[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)|<!--[ \t]*[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)[ \t]*-->)$`)
