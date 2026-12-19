@@ -20,6 +20,7 @@ const usage = `Usage:
   helios config-path --repo DIR
   helios cleanup --repo DIR [--execute]
   helios index --repo DIR --cbm PATH [--revision REV]
+  helios prepare --repo DIR [--code-chunk PATH]
   helios research --repo DIR
   helios mcp --repo DIR
 
@@ -27,6 +28,7 @@ config-path prints the location of this project's optional JSON settings.
 Cleanup prints a plan. Only --execute applies it.
 
 Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
+Prepare the local semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.
 MCP serves research_code over stdio. Neither search command builds an index.
 `
 
@@ -46,13 +48,13 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "config-path" && command != "cleanup" && command != "index" && command != "research" && command != "mcp" {
+	if command != "config-path" && command != "cleanup" && command != "index" && command != "prepare" && command != "research" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	repo := flags.String("repo", "", "")
-	var cbm, revision *string
+	var cbm, revision, codeChunk *string
 	var execute *bool
 	if command == "cleanup" {
 		execute = flags.Bool("execute", false, "")
@@ -60,6 +62,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if command == "index" {
 		cbm = flags.String("cbm", "", "")
 		revision = flags.String("revision", "", "")
+	}
+	if command == "prepare" {
+		codeChunk = flags.String("code-chunk", "", "")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -111,6 +116,18 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return json.NewEncoder(out).Encode(struct {
 			Revision string `json:"revision"`
 		}{Revision: sha})
+	}
+	if command == "prepare" {
+		build, err := store.Prepare(ctx, *codeChunk)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(struct {
+			Revision        string `json:"revision"`
+			Found           int    `json:"found"`
+			New             int    `json:"new"`
+			EstimatedTokens int    `json:"estimated_tokens"`
+		}{build.Version, build.Found, build.New, build.EstimatedTokens})
 	}
 	search := func(ctx context.Context, query research.Query) (research.Result, error) {
 		return research.Search(ctx, query, store.Read)

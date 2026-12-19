@@ -51,17 +51,23 @@ func (s Store) UpdateBase(ctx context.Context, cbm string, options *BaseSemantic
 		result.Semantic.Err = err
 		return result, nil
 	}
+	result.Semantic = s.updateSemanticBase(ctx, sha, *options, view)
+	return result, nil
+}
+
+func (s Store) updateSemanticBase(ctx context.Context, sha string, options BaseSemanticOptions, view catalog.View) BaseSemanticResult {
+	var result BaseSemanticResult
 	if view.Version == sha {
 		_, policy, err := s.captureSelection()
 		if err == nil {
 			err = checkSelectionPolicy(policy, view)
 		}
-		result.Semantic.Err = err
-		return result, nil
+		result.Err = err
+		return result
 	}
 	base := s
 	base.Repo = s.common
-	result.Semantic.Build, result.Semantic.Err = base.AdvanceSemanticBase(ctx, options.Catalog, sha, options.Module, options.Profile, options.Embed)
-	result.Semantic.Updated = result.Semantic.Err == nil
-	return result, nil
+	result.Build, result.Err = base.AdvanceSemanticBase(ctx, options.Catalog, sha, options.Module, options.Profile, options.Embed)
+	result.Updated = result.Err == nil
+	return result
 }
