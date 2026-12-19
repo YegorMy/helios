@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,24 @@ func hasEdge(g Graph, e Edge) bool {
 		}
 	}
 	return false
+}
+
+func TestExcludePaths(t *testing.T) {
+	rows := fixtureRows(t)
+	var incoming row
+	if err := json.Unmarshal([]byte(`["src/b.ts","src/a.ts"]`), &incoming); err != nil {
+		t.Fatal(err)
+	}
+	rows["imports"] = append(rows["imports"], incoming)
+	g := normalize(rows, "web/")
+	g.ExcludePaths([]string{"web/src/a.ts"})
+
+	rows["files"] = slices.DeleteFunc(rows["files"], func(r row) bool {
+		return text(r[0]) == "src/a.ts"
+	})
+	if want := normalize(rows, "web/"); !reflect.DeepEqual(g, want) {
+		t.Fatalf("got %+v, want %+v", g, want)
+	}
 }
 
 func TestNormalize(t *testing.T) {
