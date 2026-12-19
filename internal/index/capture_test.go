@@ -175,7 +175,7 @@ func TestCaptureWorktreeReopen(t *testing.T) {
 		received[path] = string(content)
 		return nil
 	}
-	if _, _, _, err := store.CaptureWorktree(ctx, db, contract, receive); err == nil {
+	if _, err := store.CaptureWorktree(ctx, db, contract, receive); err == nil {
 		t.Fatal("capture without base succeeded")
 	}
 	base, err := store.CaptureBase(ctx, head, contract, receive)
@@ -188,8 +188,10 @@ func TestCaptureWorktreeReopen(t *testing.T) {
 	write("a", "changed a\n")
 	write("x", "new x\n")
 	received = map[string]string{}
-	address, first, create, err := store.CaptureWorktree(ctx, db, contract, receive)
+	captured, err := store.CaptureWorktree(ctx, db, contract, receive)
+	address, first, create := captured.Address, captured.Delta, captured.Create
 	if err != nil || !create || first.Version != head ||
+		!reflect.DeepEqual(captured.Previous, base.View) ||
 		!reflect.DeepEqual(first.WorktreePaths, []string{"a", "x"}) ||
 		!reflect.DeepEqual(received, map[string]string{"a": "changed a\n", "x": "new x\n"}) {
 		t.Fatalf("first=%+v create=%v received=%v err=%v", first, create, received, err)
@@ -217,12 +219,13 @@ func TestCaptureWorktreeReopen(t *testing.T) {
 	}
 	different := store
 	different.MaxFileBytes--
-	if _, _, _, err := different.CaptureWorktree(ctx, db, contract, receive); err == nil || !strings.Contains(err.Error(), "policy") {
+	if _, err := different.CaptureWorktree(ctx, db, contract, receive); err == nil || !strings.Contains(err.Error(), "policy") {
 		t.Fatalf("changed policy: %v", err)
 	}
 	received = map[string]string{}
-	nextAddress, next, create, err := store.CaptureWorktree(ctx, db, contract, receive)
-	if err != nil || create || nextAddress != address || next.Version != head ||
+	captured, err = store.CaptureWorktree(ctx, db, contract, receive)
+	next, create := captured.Delta, captured.Create
+	if err != nil || create || captured.Address != address || !reflect.DeepEqual(captured.Previous, persisted) || next.Version != head ||
 		!reflect.DeepEqual(next.WorktreePaths, []string{"b"}) ||
 		!reflect.DeepEqual(received, map[string]string{"a": "base a\n", "b": "changed b\n"}) {
 		t.Fatalf("next=%+v create=%v received=%v err=%v", next, create, received, err)
@@ -245,14 +248,16 @@ func TestCaptureWorktreeReopen(t *testing.T) {
 		t.Fatalf("updated files=%+v expected=%+v err=%v", files, expected, err)
 	}
 	received = map[string]string{}
-	_, unchanged, create, err := store.CaptureWorktree(ctx, db, contract, receive)
+	captured, err = store.CaptureWorktree(ctx, db, contract, receive)
+	unchanged, create := captured.Delta, captured.Create
 	if err != nil || create || len(unchanged.Changes) != 0 || len(received) != 0 ||
 		!reflect.DeepEqual(unchanged.WorktreePaths, []string{"b"}) {
 		t.Fatalf("unchanged=%+v create=%v received=%v err=%v", unchanged, create, received, err)
 	}
 	write("b", "base b\n")
 	received = map[string]string{}
-	_, clean, create, err := store.CaptureWorktree(ctx, db, contract, receive)
+	captured, err = store.CaptureWorktree(ctx, db, contract, receive)
+	clean, create := captured.Delta, captured.Create
 	if err != nil || create || len(clean.WorktreePaths) != 0 ||
 		!reflect.DeepEqual(received, map[string]string{"b": "base b\n"}) {
 		t.Fatalf("clean=%+v create=%v received=%v err=%v", clean, create, received, err)

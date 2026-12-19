@@ -79,15 +79,22 @@ func (s Store) CaptureDelta(ctx context.Context, c *catalog.Catalog, contract se
 	return delta, nil
 }
 
+type WorktreeCapture struct {
+	Address  source.Address
+	Previous catalog.View
+	Delta    catalog.Delta
+	Create   bool
+}
+
 // CaptureWorktree prepares a new or existing view for this checkout and ref.
-func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, receive func(string, []byte) error) (source.Address, catalog.Delta, bool, error) {
+func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, receive func(string, []byte) error) (WorktreeCapture, error) {
 	address, head, err := source.ResolveWorktreeSource(ctx, s.Repo)
 	if err != nil {
-		return source.Address{}, catalog.Delta{}, false, err
+		return WorktreeCapture{}, err
 	}
 	selection, policy, err := s.captureSelection()
 	if err != nil {
-		return source.Address{}, catalog.Delta{}, false, err
+		return WorktreeCapture{}, err
 	}
 	name := address.String()
 	view, err := c.View(ctx, contract, name)
@@ -97,7 +104,7 @@ func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract
 		view, err = c.View(ctx, contract, name)
 	}
 	if err != nil {
-		return source.Address{}, catalog.Delta{}, false, err
+		return WorktreeCapture{}, err
 	}
 	var paths []string
 	delta, err := captureChanges(ctx, c, view, name, policy, receive, func(apply func(source.Change) error) error {
@@ -106,11 +113,37 @@ func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract
 		return err
 	})
 	if err != nil {
-		return source.Address{}, catalog.Delta{}, false, err
+		return WorktreeCapture{}, err
 	}
 	delta.Version = head
 	delta.WorktreePaths = paths
-	return address, delta, create, nil
+	return WorktreeCapture{Address: address, Previous: view, Delta: delta, Create: create}, nil
+}
+
+type WorktreeState struct {
+	Address        source.Address
+	IndexedVersion string
+	IndexedDigest  string
+	CurrentVersion string
+	CurrentDigest  string
+	Coverage       string
+}
+
+func (s Store) ReadSemanticWorktreeState(ctx context.Context, c *catalog.Catalog, contract semantic.Contract) (WorktreeState, error) {
+	capture, err := s.CaptureWorktree(ctx, c, contract, func(string, []byte) error { return nil })
+	if err != nil {
+		return WorktreeState{}, err
+	}
+	coverage := "stale"
+	if capture.Create {
+		coverage = "base_only"
+	} else if capture.Previous.Version == capture.Delta.Version && capture.Previous.ContentDigest == capture.Delta.ContentDigest {
+		coverage = "exact"
+	}
+	return WorktreeState{
+		Address: capture.Address, IndexedVersion: capture.Previous.Version, IndexedDigest: capture.Previous.ContentDigest,
+		CurrentVersion: capture.Delta.Version, CurrentDigest: capture.Delta.ContentDigest, Coverage: coverage,
+	}, nil
 }
 
 func captureChanges(ctx context.Context, c *catalog.Catalog, view catalog.View, previousName, policy string, receive func(string, []byte) error, read func(func(source.Change) error) error) (catalog.Delta, error) {
