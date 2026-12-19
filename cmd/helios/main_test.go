@@ -198,6 +198,24 @@ esac
 	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
 		t.Fatalf("index HEAD JSON %q: %v", out, err)
 	}
+	worker := filepath.Join(repo, "worker.go")
+	if err := os.WriteFile(worker, []byte("package app\n\nfunc Worker() { Run(); Run() }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nameComparison := query(`{"before":"` + head + `","worktree":true,"local":true,"shown":{"worker.go":[{"start":3,"end":3}]}}`)
+	wantNameComparison := []research.Hit{{
+		Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Worktree: true,
+		Reasons: []research.Reason{{Source: "patch", Kind: "name", From: &research.End{Path: "worker.go", Line: 3}}},
+	}}
+	if nameComparison.BeforeGraph == nil || *nameComparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: head}) ||
+		nameComparison.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
+		nameComparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
+		!reflect.DeepEqual(nameComparison.Hits, wantNameComparison) {
+		t.Fatalf("name comparison: %+v, want %+v", nameComparison, wantNameComparison)
+	}
+	if err := os.Remove(worker); err != nil {
+		t.Fatal(err)
+	}
 	call := research.Reason{
 		Source: "graph", Kind: "calls", CallLine: 5,
 		From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
