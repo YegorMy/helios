@@ -16,7 +16,6 @@ type Observation struct {
 	options *BaseSemanticOptions
 	limit   error
 	group   *WorktreeGroup
-	stopped bool
 }
 
 type ObservationResult struct {
@@ -59,9 +58,6 @@ func OpenObservation(ctx context.Context, store Store, cbm, module string, roots
 }
 
 func (o *Observation) Step(ctx context.Context, now time.Time) ObservationResult {
-	if o.stopped {
-		return ObservationResult{BaseErr: fmt.Errorf("observation is stopped")}
-	}
 	base, err := o.store.UpdateBase(ctx, o.cbm, o.options)
 	if err == nil && base.Target == "" {
 		err = fmt.Errorf("base_ref is required")
@@ -69,18 +65,14 @@ func (o *Observation) Step(ctx context.Context, now time.Time) ObservationResult
 	if o.limit != nil {
 		base.Semantic.Err = o.limit
 	}
-	update := err == nil && base.Semantic.Err == nil && o.options != nil
+	update := err == nil && base.Semantic.Err == nil
 	return ObservationResult{Base: base, BaseErr: err, Group: o.group.run(ctx, now, false, update)}
 }
 
 func (o *Observation) Stop(ctx context.Context, now time.Time) ObservationStopResult {
-	if o.stopped {
-		return ObservationStopResult{}
-	}
 	result := ObservationStopResult{Group: o.group.Stop(ctx, now)}
 	if o.catalog != nil {
 		result.CloseErr = o.catalog.Close()
 	}
-	o.stopped = true
 	return result
 }
