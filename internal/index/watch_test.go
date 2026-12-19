@@ -201,4 +201,37 @@ func TestWorktreeWatchHandoffAndStop(t *testing.T) {
 		!reflect.DeepEqual(views[1].Owners, []string{client}) || views[1].CacheAt != nil || len(*inputs) != 0 {
 		t.Fatalf("stop after switch: views=%+v inputs=%q err=%v", views, *inputs, err)
 	}
+
+	cleaned, err := watch.Step(ctx, stopAt.Add(2*time.Second))
+	if err != nil || cleaned == nil {
+		t.Fatalf("publish before cleanup: publication=%+v err=%v", cleaned, err)
+	}
+	*inputs = nil
+	if out, err := exec.Command("git", "-C", repo, "switch", "-q", "next").CombinedOutput(); err != nil {
+		t.Fatalf("git switch: %s: %v", out, err)
+	}
+	plan, err := PlanMaintenance(ctx, repo, db, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyMaintenance(ctx, db, plan); err != nil {
+		t.Fatal(err)
+	}
+	views, err = db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 2 || views[0].Name != "" || views[1].Name != next.Address.String() {
+		t.Fatalf("after cleanup: removed=%s views=%+v err=%v", cleaned.Address.String(), views, err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "switch", "-q", "after-stop").CombinedOutput(); err != nil {
+		t.Fatalf("git switch back: %s: %v", out, err)
+	}
+	err = watch.Stop(ctx, stopAt.Add(3*time.Second))
+	if err != nil || len(*inputs) != 0 {
+		t.Fatalf("stop after cleanup: err=%v inputs=%q", err, *inputs)
+	}
+	views, err = db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 2 || views[0].Name != "" || views[1].Name != next.Address.String() ||
+		!reflect.DeepEqual(views[1].Owners, []string{client}) || views[1].CacheAt != nil {
+		t.Fatalf("after stop following cleanup: views=%+v err=%v", views, err)
+	}
+	t.Logf("stop after cleanup: success; views=base and %s (owner=%s, no cache); inputs=%q", next.Address.String(), client, *inputs)
 }
