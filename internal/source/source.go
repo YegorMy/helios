@@ -12,24 +12,30 @@ import (
 	"strings"
 )
 
-// WithCommit materializes regular files from revision/sourceRoot for the duration of use.
-func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func(root, prefix, sha string) error) error {
+// SelectRoot validates and normalizes a repository-relative source root.
+func SelectRoot(sourceRoot string) (string, error) {
 	if sourceRoot == "" {
-		return fmt.Errorf("source root is empty")
+		return "", fmt.Errorf("source root is empty")
 	}
 	rel := filepath.Clean(sourceRoot)
 	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("source root must stay inside repository")
+		return "", fmt.Errorf("source root must stay inside repository")
 	}
+	if rel != "." && excluded(filepath.ToSlash(rel)) {
+		return "", fmt.Errorf("source root %q is excluded", sourceRoot)
+	}
+	return rel, nil
+}
+
+// WithCommit materializes regular files from revision/sourceRoot for the duration of use.
+func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func(root, prefix, sha string) error) error {
+	rel := sourceRoot
 	sha, err := ResolveCommit(ctx, repo, revision)
 	if err != nil {
 		return err
 	}
 	args := []string{"ls-tree", "-r", "-z", "--full-tree", sha}
 	if rel != "." {
-		if excluded(filepath.ToSlash(rel)) {
-			return fmt.Errorf("source root %q is excluded", sourceRoot)
-		}
 		args = append(args, "--", filepath.ToSlash(rel))
 	}
 	tree, err := git(ctx, repo, args...)

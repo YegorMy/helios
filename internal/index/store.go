@@ -1,11 +1,13 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,13 +56,25 @@ func Open(ctx context.Context, repo string) (Store, error) {
 		return Store{}, fmt.Errorf("read project settings: %w", err)
 	}
 	if err == nil {
-		if err := json.Unmarshal(data, &config); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&config); err != nil {
+			return Store{}, fmt.Errorf("parse project settings: %w", err)
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			if err == nil {
+				err = fmt.Errorf("multiple JSON values")
+			}
 			return Store{}, fmt.Errorf("parse project settings: %w", err)
 		}
 	}
 	root := "."
 	if config.SourceRoot != nil {
 		root = *config.SourceRoot
+	}
+	root, err = source.SelectRoot(root)
+	if err != nil {
+		return Store{}, err
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -135,7 +149,7 @@ func (s Store) Read(ctx context.Context, revision string) (string, *graph.Graph,
 }
 
 func (s Store) path(sha string) string {
-	root := filepath.ToSlash(filepath.Clean(s.SourceRoot))
+	root := filepath.ToSlash(s.SourceRoot)
 	key := sha256.Sum256([]byte(s.common + "\x00" + root + "\x00" + sha))
 	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json")
 }

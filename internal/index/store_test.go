@@ -102,6 +102,9 @@ esac
 	if err != nil || sha != selected {
 		t.Fatalf("Build: sha=%q err=%v", sha, err)
 	}
+	if err := os.WriteFile(config, []byte(`{"source_root":"web"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(cwd2)
 	reader, err := Open(ctx, second)
 	if err != nil {
@@ -168,12 +171,16 @@ func TestProjectSettingsErrors(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"source_root":""}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store, err = Open(ctx, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Build(ctx, "", "unused"); err == nil {
+	if _, err := Open(ctx, repo); err == nil {
 		t.Fatal("empty source root accepted")
+	}
+	for _, settings := range []string{`{"sourceroot":"web"}`, `{} {}`, `{} true`} {
+		if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, repo); err == nil {
+			t.Fatalf("invalid settings accepted: %s", settings)
+		}
 	}
 	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
