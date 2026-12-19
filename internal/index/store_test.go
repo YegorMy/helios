@@ -98,17 +98,24 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
+	if profile, err := builder.SemanticProfile(); err != nil || profile != nil {
+		t.Fatalf("missing profile: %#v, %v", profile, err)
+	}
 	sha, err := builder.Build(ctx, "", cbm)
 	if err != nil || sha != selected {
 		t.Fatalf("Build: sha=%q err=%v", sha, err)
 	}
-	if err := os.WriteFile(config, []byte(`{"source_root":"web","exclude":["web/gen","web/z"]}`), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"source_root":"web","exclude":["web/gen","web/z"],"semantic":{"embedder":{"provider":"local","dimensions":64}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(cwd2)
 	reader, err := Open(ctx, second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	profile, err := reader.SemanticProfile()
+	if err != nil || profile == nil || profile.Contract.Embedder.Dimensions != 64 {
+		t.Fatalf("profile: %#v, %v", profile, err)
 	}
 	sha, got, err := reader.Read(ctx, selected)
 	want := &graph.Graph{
@@ -120,6 +127,23 @@ esac
 	}
 	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read selected: sha=%q graph=%+v err=%v", sha, got, err)
+	}
+	if err := os.WriteFile(config, []byte(`{"source_root":"web","exclude":["web/gen","web/z"],"semantic":{"embedder":{"provider":"local","dimensions":0}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := Open(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invalid.SemanticProfile(); err == nil {
+		t.Fatal("invalid semantic profile accepted")
+	}
+	if _, err := reader.SemanticProfile(); err != nil {
+		t.Fatalf("profile was reread: %v", err)
+	}
+	sha, got, err = invalid.Read(ctx, selected)
+	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read with invalid profile: sha=%q graph=%+v err=%v", sha, got, err)
 	}
 	for _, settings := range []string{
 		`{"source_root":"web","exclude":["web/gen"]}`,
