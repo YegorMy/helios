@@ -11,17 +11,26 @@ import (
 	"testing"
 )
 
-func TestReadWorktree(t *testing.T) {
+func gitRepo(t *testing.T) (string, func(...string) string, func(string, string)) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "runtime"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repo := t.TempDir()
-	run := func(args ...string) {
+	run := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s: %v", args, out, err)
 		}
+		return strings.TrimSpace(string(out))
 	}
 	write := func(path, content string) {
 		t.Helper()
@@ -36,6 +45,11 @@ func TestReadWorktree(t *testing.T) {
 	run("init", "-q")
 	run("config", "user.email", "test@example.invalid")
 	run("config", "user.name", "Test")
+	return repo, run, write
+}
+
+func TestReadWorktree(t *testing.T) {
+	repo, run, write := gitRepo(t)
 	write(".gitignore", "web/ignored\nweb/cached-ignored\n")
 	write("web/a", "first")
 	write("web/b\nold", "rename")
@@ -168,26 +182,7 @@ func TestReadWorktree(t *testing.T) {
 }
 
 func TestReadWorktreeModifyDeleteConflict(t *testing.T) {
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	repo := t.TempDir()
-	run := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
-	}
-	write := func(path, content string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run("init", "-q")
-	run("config", "user.email", "test@example.invalid")
-	run("config", "user.name", "Test")
+	repo, run, write := gitRepo(t)
 	write("p.go", "base p")
 	write("q.go", "base q")
 	run("add", ".")

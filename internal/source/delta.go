@@ -19,6 +19,10 @@ type Change struct {
 
 // ReadDelta reads changed paths using the same selection as the previous commit.
 func ReadDelta(ctx context.Context, repo, previous, revision string, selection Selection, receive func(Change) error) (string, error) {
+	return readDelta(ctx, repo, previous, revision, selection, nil, receive)
+}
+
+func readDelta(ctx context.Context, repo, previous, revision string, selection Selection, omit map[string]bool, receive func(Change) error) (string, error) {
 	if !fullSHA.MatchString(previous) {
 		return "", fmt.Errorf("previous commit must be a full Git SHA")
 	}
@@ -28,7 +32,13 @@ func ReadDelta(ctx context.Context, repo, previous, revision string, selection S
 	}
 	if selection.SourceRoot != "." {
 		kind, err := git(ctx, repo, "cat-file", "-t", sha+":"+filepath.ToSlash(selection.SourceRoot))
-		if err != nil || strings.TrimSpace(string(kind)) != "tree" {
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", fmt.Errorf("source root %q: %w", selection.SourceRoot, err)
+		}
+		if strings.TrimSpace(string(kind)) != "tree" {
 			return "", fmt.Errorf("source root %q is not a directory in revision %s", selection.SourceRoot, sha)
 		}
 	}
@@ -48,7 +58,11 @@ func ReadDelta(ctx context.Context, repo, previous, revision string, selection S
 			return "", fmt.Errorf("invalid git diff-tree entry")
 		}
 		path := string(records[i+1])
-		if !selection.includes(path) {
+		if !selection.includes(path) || omit[path] {
+			continue
+		}
+		if (fields[0] == ":100644" || fields[0] == ":100755") &&
+			(fields[1] == "100644" || fields[1] == "100755") && fields[2] == fields[3] {
 			continue
 		}
 		if fields[1] != "100644" && fields[1] != "100755" {
