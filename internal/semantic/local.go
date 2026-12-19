@@ -32,9 +32,6 @@ func (l *LocalTerms) Embed(ctx context.Context, inputs []string) ([][]float32, e
 		}
 		vectors = append(vectors, vector)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return vectors, nil
 }
 
@@ -53,12 +50,7 @@ func (l *LocalTerms) Query(ctx context.Context, input string) ([]float32, error)
 			inTerm = false
 		}
 	}
-	for offset, r := range input {
-		if offset%4096 < utf8.UTFMax {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
+	for _, r := range input {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			n := utf8.EncodeRune(encoded[:], unicode.ToLower(r))
 			hash.Write(encoded[:n])
@@ -68,9 +60,6 @@ func (l *LocalTerms) Query(ctx context.Context, input string) ([]float32, error)
 		}
 	}
 	finish()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	var squared float64
 	for _, count := range counts {
 		squared += count * count

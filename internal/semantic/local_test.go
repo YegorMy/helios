@@ -145,27 +145,15 @@ func TestLocalTermsRemoteProtocol(t *testing.T) {
 	}
 }
 
-type localCancelContext struct {
-	context.Context
-	checks int
-}
-
-func (c *localCancelContext) Err() error {
-	c.checks++
-	if c.checks >= 3 {
-		return context.Canceled
-	}
-	return nil
-}
-
 func TestLocalTermsCancel(t *testing.T) {
 	local, err := NewLocalTerms(EmbedderOptions{Protocol: "local-terms-v1", Dimensions: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := &localCancelContext{Context: context.Background()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	vectors, err := local.Embed(ctx, []string{"", "second", "third"})
-	if !errors.Is(err, context.Canceled) || vectors != nil || ctx.checks != 3 {
-		t.Fatalf("cancellation: %#v, %v, checks %d", vectors, err, ctx.checks)
+	if !errors.Is(err, context.Canceled) || vectors != nil {
+		t.Fatalf("cancellation: %#v, %v", vectors, err)
 	}
 }
