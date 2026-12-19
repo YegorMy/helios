@@ -19,6 +19,9 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
 		return Result{}, fmt.Errorf("question, path or symbol is required")
 	}
+	if q.Ref != "" && q.Revision != "" {
+		return Result{}, fmt.Errorf("ref and revision cannot be combined")
+	}
 	if (q.Relation == "") != (q.Direction == "") {
 		return Result{}, fmt.Errorf("relation and direction must be provided together")
 	}
@@ -33,7 +36,15 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		}
 	}
 
-	sha, err := source.ResolveCommit(ctx, store.Repo, q.Revision)
+	var address source.Address
+	var sha string
+	var err error
+	if q.Ref != "" {
+		address, sha, err = source.ResolveRefSource(ctx, store.Repo, q.Ref)
+	} else {
+		sha, err = source.ResolveCommit(ctx, store.Repo, q.Revision)
+		address = source.Address{Kind: source.CommitAddress, Commit: sha}
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -53,7 +64,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	} else {
 		groups, semanticQuestion = graphCandidates(q, sha, g)
 	}
-	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, sha, groups, g)
+	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, address, sha, groups, g)
 	if err != nil {
 		return Result{}, err
 	}
