@@ -16,7 +16,10 @@ import (
 )
 
 func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
-	if strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
+	if q.Before != "" && (q.Question != "" || len(q.Paths) > 0 || len(q.Symbols) > 0 || q.Relation != "" || q.Direction != "") {
+		return Result{}, fmt.Errorf("before cannot be combined with question, paths, symbols, relation or direction")
+	}
+	if q.Before == "" && strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
 		return Result{}, fmt.Errorf("question, path or symbol is required")
 	}
 	if q.Ref != "" && q.Revision != "" {
@@ -55,20 +58,44 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	g, graphErr := store.ReadGraph(target.sha)
+	g, coverage := readGraph(store, target.sha)
 	result := Result{
-		Graph: Coverage{Status: "exact", Revision: target.sha},
+		Graph: coverage,
 		Hits:  []Hit{},
+	}
+	if q.Before != "" {
+		_, beforeSHA, err := source.ResolveCommitSource(ctx, store.Repo, q.Before)
+		if err != nil {
+			return Result{}, err
+		}
+		changes, err := source.Compare(ctx, store.Repo, store.Selection, beforeSHA, target.sha, target.tree)
+		if err != nil {
+			return Result{}, err
+		}
+		before, beforeCoverage := g, coverage
+		if beforeSHA != target.sha {
+			before, beforeCoverage = readGraph(store, beforeSHA)
+		}
+		result.BeforeGraph = &beforeCoverage
+		if g != nil && target.tree != nil && len(target.tree.Paths) > 0 {
+			result.Graph.Status = "stale"
+			result.Graph.Reason = "worktree_changes"
+			g = nil
+		}
+		left, right := impactCandidates(changes, before, g, beforeSHA, target.sha)
+		excludeShown(left, q.BeforeShown)
+		excludeShown(right, q.Shown)
+		reason := "no_question"
+		if q.Local {
+			reason = "local"
+		}
+		result.Semantic = Coverage{Status: "unavailable", Reason: reason}
+		result.Hits = firstScreen(left, right, q.Worktree)
+		return result, nil
 	}
 	groups := make(map[End]*candidate)
 	semanticQuestion := q.Question
-	if graphErr != nil {
-		result.Graph.Status = "unavailable"
-		result.Graph.Reason = graphErr.Error()
-	} else if g == nil {
-		result.Graph.Status = "unavailable"
-		result.Graph.Reason = "not_indexed"
-	} else {
+	if g != nil {
 		if target.tree != nil && len(target.tree.Paths) > 0 {
 			g.ExcludePaths(target.tree.Paths)
 			result.Graph.Status = "stale"
@@ -89,6 +116,39 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	}
 	result.Hits = firstScreen(nil, groups, q.Worktree)
 	return result, nil
+}
+
+func readGraph(store index.Store, sha string) (*graph.Graph, Coverage) {
+	g, err := store.ReadGraph(sha)
+	coverage := Coverage{Status: "exact", Revision: sha}
+	if err != nil {
+		coverage.Status, coverage.Reason = "unavailable", err.Error()
+	} else if g == nil {
+		coverage.Status, coverage.Reason = "unavailable", "not_indexed"
+	}
+	return g, coverage
+}
+
+func excludeShown(groups map[End]*candidate, shown source.ShownLines) {
+	for end, c := range groups {
+		if end.Line == 0 {
+			continue
+		}
+		reasons := c.reasons[:0]
+		for _, reason := range c.reasons {
+			last := end.Line
+			if reason.Source == "git" {
+				last = c.hit.EndLine
+			}
+			if !shown.Intersects(end.Path, source.LineRange{Start: end.Line, End: last}) {
+				reasons = append(reasons, reason)
+			}
+		}
+		c.reasons = reasons
+		if len(reasons) == 0 {
+			delete(groups, end)
+		}
+	}
 }
 
 func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, string) {

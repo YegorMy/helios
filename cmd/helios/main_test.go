@@ -101,7 +101,11 @@ func TestIndexAndResearch(t *testing.T) {
 	git("add", "app.go")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first")
 	first := git("rev-parse", "HEAD")
-	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "second")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() { println(1) }\n\nfunc Start() { Run() }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "app.go")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "second")
 	head := git("rev-parse", "HEAD")
 
 	cbm := filepath.Join(base, "fake-cbm")
@@ -194,6 +198,39 @@ esac
 	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
 		t.Fatalf("index HEAD JSON %q: %v", out, err)
 	}
+	call := research.Reason{
+		Source: "graph", Kind: "calls", CallLine: 5,
+		From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
+		To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
+	}
+	comparison := query(`{"before":"` + first + `","local":true,"before_shown":{"app.go":[{"start":3,"end":3}]}}`)
+	wantComparison := []research.Hit{
+		{Path: "app.go", Line: 5, Symbol: "Start", Revision: first, Reasons: []research.Reason{call}},
+		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{call}},
+		{Path: "app.go", Line: 3, EndLine: 3, Revision: head, Reasons: []research.Reason{{Source: "git", Kind: "modified"}}},
+	}
+	if comparison.BeforeGraph == nil || *comparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: first}) ||
+		comparison.Graph != (research.Coverage{Status: "exact", Revision: head}) ||
+		comparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
+		!reflect.DeepEqual(comparison.Hits, wantComparison) {
+		t.Fatalf("commit comparison: %+v, want %+v", comparison, wantComparison)
+	}
+	t.Logf("commit comparison: %+v", comparison)
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() { println(2) }\n\nfunc Start() { Run() }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workComparison := query(`{"before":"` + head + `","worktree":true,"local":true,"shown":{"app.go":[{"start":3,"end":3}]}}`)
+	wantWorkComparison := []research.Hit{
+		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{call}},
+		{Path: "app.go", Line: 3, EndLine: 3, Revision: head, Reasons: []research.Reason{{Source: "git", Kind: "modified"}}},
+	}
+	if workComparison.BeforeGraph == nil || *workComparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: head}) ||
+		workComparison.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
+		workComparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
+		!reflect.DeepEqual(workComparison.Hits, wantWorkComparison) {
+		t.Fatalf("worktree comparison: %+v, want %+v", workComparison, wantWorkComparison)
+	}
+	t.Logf("worktree comparison: %+v", workComparison)
 	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Start() {}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
