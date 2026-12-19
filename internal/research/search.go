@@ -87,12 +87,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 			}
 		}
 	}
-	if q.Worktree {
-		for _, c := range groups {
-			c.hit.Worktree = true
-		}
-	}
-	result.Hits = firstScreen(groups)
+	result.Hits = firstScreen(nil, groups, q.Worktree)
 	return result, nil
 }
 
@@ -293,12 +288,20 @@ type candidate struct {
 	reasons []Reason
 }
 
-func firstScreen(groups map[End]*candidate) []Hit {
-	candidates := make([]*candidate, 0, len(groups))
-	for _, c := range groups {
-		candidates = append(candidates, c)
+func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
+	type sidedCandidate struct {
+		*candidate
+		before bool
 	}
-	sort.Slice(candidates, func(i, j int) bool {
+	candidates := make([]sidedCandidate, 0, len(before)+len(after))
+	for _, c := range before {
+		candidates = append(candidates, sidedCandidate{candidate: c, before: true})
+	}
+	for _, c := range after {
+		c.hit.Worktree = worktree
+		candidates = append(candidates, sidedCandidate{candidate: c})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if a.rank != b.rank {
 			return a.rank > b.rank
@@ -314,8 +317,16 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		}
 		return a.hit.Symbol < b.hit.Symbol
 	})
+	changedCall := func(r Reason) bool {
+		return r.Kind == "calls" && r.Change != ""
+	}
 	for _, c := range candidates {
 		sort.Slice(c.reasons, func(i, j int) bool {
+			a := changedCall(c.reasons[i])
+			b := changedCall(c.reasons[j])
+			if a != b {
+				return a
+			}
 			return reasonKey(c.reasons[i]) < reasonKey(c.reasons[j])
 		})
 	}
@@ -356,20 +367,53 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		return true
 	}
 
-	reserve := func(kind string) {
+	reserve := func(match func(sidedCandidate, Reason) bool) bool {
 		for i, c := range candidates {
 			for _, reason := range c.reasons {
-				match := kind == "exact" && c.rank == 3 && (reason.Kind == "definition" || reason.Kind == "file") ||
-					kind == reason.Kind
-				if match && add(i, reason) {
-					return
+				if match(c, reason) && add(i, reason) {
+					return true
 				}
 			}
 		}
+		return false
 	}
-	reserve("exact")
-	reserve("calls")
-	reserve("similarity")
+	if before == nil {
+		reserve(func(c sidedCandidate, r Reason) bool {
+			return c.rank == 3 && (r.Kind == "definition" || r.Kind == "file")
+		})
+		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
+		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
+	} else {
+		var calls [2]bool
+		for i, side := range []bool{true, false} {
+			calls[i] = reserve(func(c sidedCandidate, r Reason) bool {
+				return c.before == side && changedCall(r)
+			})
+		}
+		for i, side := range []bool{true, false} {
+			if !calls[i] {
+				reserve(func(c sidedCandidate, r Reason) bool {
+					return c.before == side && r.Kind == "calls"
+				})
+			}
+		}
+		onlyGit := true
+		for _, c := range candidates {
+			for _, r := range c.reasons {
+				if r.Source != "git" {
+					onlyGit = false
+				}
+			}
+		}
+		if onlyGit {
+			for _, side := range []bool{true, false} {
+				reserve(func(c sidedCandidate, r Reason) bool { return c.before == side && r.Source == "git" })
+			}
+		} else {
+			reserve(func(_ sidedCandidate, r Reason) bool { return r.Source == "git" })
+		}
+		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
+	}
 	for i, c := range candidates {
 		if len(selected) == 6 {
 			break
@@ -398,9 +442,13 @@ func firstScreen(groups map[End]*candidate) []Hit {
 			}
 		}
 	}
-	for _, i := range indices {
-		for _, reason := range candidates[i].reasons {
-			add(i, reason)
+	for _, changed := range []bool{true, false} {
+		for _, i := range indices {
+			for _, reason := range candidates[i].reasons {
+				if changedCall(reason) == changed {
+					add(i, reason)
+				}
+			}
 		}
 	}
 	for i := range selected {
