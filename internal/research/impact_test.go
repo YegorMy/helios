@@ -1,10 +1,15 @@
 package research
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/YegorMy/helios/internal/graph"
+	"github.com/YegorMy/helios/internal/semantic"
 	"github.com/YegorMy/helios/internal/source"
 )
 
@@ -95,6 +100,98 @@ func TestImpactCandidates(t *testing.T) {
 	if left[End{Path: "empty-added.js"}] != nil || right[End{Path: "empty-deleted.js"}] != nil || right[End{Path: "app.js", Line: 7}] != nil {
 		t.Error("candidate on an empty side")
 	}
+	if right[End{Path: "app.js", Symbol: "run", Line: 6}] != nil {
+		t.Error("shifted call 11 -> 10 produced a candidate")
+	}
+	addSemanticMatches(right, "after-sha", []semantic.Match{{
+		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 1, EndLine: 2},
+		Score:      0.9,
+	}}, nil)
+	hits := firstScreen(left, right, false)
+	data, _ := json.Marshal(hits)
+	var renders []Hit
+	var git, similarity bool
+	for _, hit := range hits {
+		if len(hit.Reasons) == 0 {
+			t.Fatalf("address without reason: %+v", hit)
+		}
+		if hit.Path == render.Path && hit.Symbol == render.Symbol && hit.Line == render.Line {
+			renders = append(renders, hit)
+		}
+		for _, reason := range hit.Reasons {
+			git = git || reason.Source == "git"
+			similarity = similarity || reason.Kind == "similarity"
+		}
+	}
+	if len(hits) > 6 || utf8.RuneCount(data) > 3000 || !git || !similarity || len(renders) != 2 {
+		t.Fatalf("hits=%+v chars=%d git=%v similarity=%v renders=%+v", hits, utf8.RuneCount(data), git, similarity, renders)
+	}
+	for i, want := range []struct {
+		sha, change, target string
+	}{{"before-sha", "removed", "app.js"}, {"after-sha", "added", "lib.js"}} {
+		found := false
+		for _, reason := range renders[i].Reasons {
+			allowed := wantLeft
+			if i == 1 {
+				allowed = wantRight
+			}
+			belongs := false
+			for _, original := range allowed {
+				if reflect.DeepEqual(reason, original) {
+					belongs = true
+				}
+			}
+			if !belongs {
+				t.Errorf("reason from wrong side: %+v", reason)
+			}
+			if reason.Kind == "calls" && reason.CallLine == 4 && reason.Change == want.change && reason.To != nil && reason.To.Path == want.target {
+				found = true
+			}
+		}
+		if renders[i].Revision != want.sha || renders[i].Worktree || !found {
+			t.Errorf("render %d = %+v", i, renders[i])
+		}
+	}
+	t.Logf("comparison: %d hits, %d JSON characters; render A then B", len(hits), utf8.RuneCount(data))
+
+	sameLeft, sameRight := impactCandidates(changes[1:2], nil, nil, revision, revision)
+	sameHits := firstScreen(sameLeft, sameRight, true)
+	var replacement []Hit
+	for _, hit := range sameHits {
+		if hit.Path == "client.js" && hit.Line == 5 {
+			replacement = append(replacement, hit)
+		}
+	}
+	if len(replacement) != 2 || replacement[0].Worktree || !replacement[1].Worktree ||
+		replacement[0].Revision != revision || replacement[1].Revision != revision {
+		t.Fatalf("same SHA replacement: %+v", sameHits)
+	}
+	sameData, _ := json.Marshal(sameHits)
+	t.Logf("same SHA: %d hits, %d JSON characters; replacement appears twice, Worktree only on B", len(sameHits), utf8.RuneCount(sameData))
+
+	t.Run("changed calls first", func(t *testing.T) {
+		a, b := make(map[End]*candidate), make(map[End]*candidate)
+		long := strings.Repeat("x", 2890)
+		bPath := strings.Repeat("b", 150)
+		addCandidate(a, revision, End{Path: long, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls"})
+		addCandidate(b, revision, End{Path: bPath, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls"})
+		addCandidate(b, revision, End{Path: bPath, Line: 1}, 0, 5, Reason{Source: "graph", Kind: "calls", Change: "added"})
+		got := firstScreen(a, b, false)
+		if len(got) != 1 || got[0].Path != bPath || len(got[0].Reasons) == 0 || got[0].Reasons[0].Change != "added" {
+			t.Fatalf("changed call lost: %+v", got)
+		}
+	})
+	t.Run("git sides share budget", func(t *testing.T) {
+		a, b := make(map[End]*candidate), make(map[End]*candidate)
+		for i := 0; i < 7; i++ {
+			addCandidate(a, revision, End{Path: fmt.Sprintf("a%d", i)}, 0, 2, Reason{Source: "git", Kind: "modified"})
+		}
+		addCandidate(b, revision, End{Path: "z"}, 0, 2, Reason{Source: "git", Kind: "modified"})
+		got := firstScreen(a, b, false)
+		if len(got) != 6 || got[5].Path != "z" {
+			t.Fatalf("missing git side: %+v", got)
+		}
+	})
 
 	left, right = impactCandidates(changes, &before, nil, "before-sha", "after-sha")
 	checkReasons(left, render, wantLeft[2:])
