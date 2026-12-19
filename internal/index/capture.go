@@ -120,6 +120,12 @@ func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract
 	return WorktreeCapture{Address: address, Previous: view, Delta: delta, Create: create}, nil
 }
 
+const (
+	CoverageBaseOnly = "base_only"
+	CoverageExact    = "exact"
+	CoverageStale    = "stale"
+)
+
 type WorktreeState struct {
 	Address        source.Address
 	IndexedVersion string
@@ -134,11 +140,11 @@ func (s Store) ReadSemanticWorktreeState(ctx context.Context, c *catalog.Catalog
 	if err != nil {
 		return WorktreeState{}, err
 	}
-	coverage := "stale"
+	coverage := CoverageStale
 	if capture.Create {
-		coverage = "base_only"
+		coverage = CoverageBaseOnly
 	} else if capture.Previous.Version == capture.Delta.Version && capture.Previous.ContentDigest == capture.Delta.ContentDigest {
-		coverage = "exact"
+		coverage = CoverageExact
 	}
 	return WorktreeState{
 		Address: capture.Address, IndexedVersion: capture.Previous.Version, IndexedDigest: capture.Previous.ContentDigest,
