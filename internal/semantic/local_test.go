@@ -135,6 +135,30 @@ func TestLocalTermsAlgorithm(t *testing.T) {
 	}
 }
 
+func TestLocalTermsMatchWords(t *testing.T) {
+	local, err := NewLocalTerms(EmbedderOptions{Protocol: "local-terms-v1", Dimensions: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		question   string
+		occurrence Occurrence
+		want       bool
+	}{
+		{"FIRST", Occurrence{Text: "first line"}, true},
+		{"first", Occurrence{Text: "new second"}, false},
+		{"first", Occurrence{Text: "firstly"}, false},
+		{"ПРИВЕТ １２3", Occurrence{Text: "привет!"}, true},
+		{"１２3", Occurrence{Path: "dir/１２3.go"}, true},
+		{"scope", Occurrence{Scope: "Scope.Name"}, true},
+		{"!!!", Occurrence{Text: "anything"}, false},
+	} {
+		if got := local.MatchWords(tc.question)(tc.occurrence); got != tc.want {
+			t.Errorf("question %q occurrence %+v: got %v, want %v", tc.question, tc.occurrence, got, tc.want)
+		}
+	}
+}
+
 func TestLocalTermsRemoteProtocol(t *testing.T) {
 	profile, err := ParseProfile([]byte(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"m","deployment_revision":"r","endpoint":"https://example.invalid/embed"}}`))
 	if err != nil {

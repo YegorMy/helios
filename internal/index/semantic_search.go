@@ -11,9 +11,10 @@ import (
 )
 
 type SemanticSearchRequest struct {
-	Query []float32
-	Limit int
-	Shown source.ShownLines
+	Query  []float32
+	Limit  int
+	Shown  source.ShownLines
+	Filter func(semantic.Occurrence) bool
 }
 
 func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, tree source.Worktree, request SemanticSearchRequest) (WorktreeState, []semantic.Match, error) {
@@ -108,6 +109,9 @@ func searchSemanticView(ctx context.Context, c *catalog.Catalog, familyID, name 
 				return nil
 			}
 			if request.Shown.Intersects(occurrence.Path, source.LineRange{Start: occurrence.StartLine, End: occurrence.EndLine}) {
+				return nil
+			}
+			if request.Filter != nil && !request.Filter(occurrence) {
 				return nil
 			}
 			return visit(occurrence, vector)

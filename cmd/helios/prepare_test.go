@@ -164,6 +164,18 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if !reflect.DeepEqual(result.Hits, want) {
 		t.Fatalf("hits: %+v, want %+v", result.Hits, want)
 	}
+	for _, tc := range []struct {
+		question string
+		want     research.Hit
+	}{
+		{"FIRST", want[1]},
+		{"new", want[0]},
+	} {
+		got := query(`{"question":"` + tc.question + `","revision":"` + b + `"}`)
+		if !reflect.DeepEqual(got.Hits, []research.Hit{tc.want}) {
+			t.Fatalf("%s hits: %+v, want %+v", tc.question, got.Hits, tc.want)
+		}
+	}
 	checkComparison := func(got research.Result, before string, hits []research.Hit) {
 		t.Helper()
 		beforeGraph := research.Coverage{Status: "unavailable", Revision: before, Reason: "not_indexed"}
