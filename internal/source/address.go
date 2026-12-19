@@ -71,9 +71,6 @@ func ParseAddress(s string) (Address, error) {
 	default:
 		return Address{}, fmt.Errorf("unknown source address")
 	}
-	if a.String() != s {
-		return Address{}, fmt.Errorf("noncanonical source address")
-	}
 	return a, nil
 }
 
