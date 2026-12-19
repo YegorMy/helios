@@ -1,6 +1,9 @@
 package research
 
 import (
+	"strings"
+	"unicode"
+
 	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/source"
 )
@@ -51,8 +54,45 @@ func impactCandidates(changes []source.FileDiff, before, after *graph.Graph, bef
 	}
 	if after != nil {
 		addImpactEdges(right, afterSHA, after, rightLines, rightChanges)
+	} else if before != nil {
+		addNameCandidates(right, afterSHA, changes, before.Nodes)
 	}
 	return left, right
+}
+
+func addNameCandidates(groups map[End]*candidate, sha string, changes []source.FileDiff, nodes []graph.Node) {
+	changed := make(map[string]bool, len(changes))
+	for _, change := range changes {
+		changed[change.Path] = true
+	}
+	names := make(map[string]End)
+	for _, node := range nodes {
+		if node.Name == "" || node.Line <= 0 || changed[node.File] {
+			continue
+		}
+		end := address(node)
+		if existing, ok := names[node.Name]; ok && existing != end {
+			names[node.Name] = End{}
+		} else if !ok {
+			names[node.Name] = end
+		}
+	}
+	for _, change := range changes {
+		for _, hunk := range change.Hunks {
+			for i, line := range hunk.After.Lines {
+				words := strings.FieldsFunc(line, func(r rune) bool {
+					return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$'
+				})
+				for _, word := range words {
+					if end, ok := names[word]; ok && end.Line > 0 {
+						from := End{Path: change.Path, Line: hunk.After.Start + i}
+						addCandidate(groups, sha, end, 0, 3, Reason{Source: "patch", Kind: "name", From: &from})
+						delete(names, word)
+					}
+				}
+			}
+		}
+	}
 }
 
 func addImpactEdges(groups map[End]*candidate, sha string, g *graph.Graph, changed source.ShownLines, changes map[graph.Edge]string) {
