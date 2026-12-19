@@ -91,7 +91,7 @@ esac
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(config, []byte(`{"source_root":"web/."}`), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"source_root":"web/.","exclude":["web/z","web/gen/.","web/z"],"max_file_bytes":262144}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	builder, err := Open(ctx, first)
@@ -102,7 +102,7 @@ esac
 	if err != nil || sha != selected {
 		t.Fatalf("Build: sha=%q err=%v", sha, err)
 	}
-	if err := os.WriteFile(config, []byte(`{"source_root":"web"}`), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(`{"source_root":"web","exclude":["web/gen","web/z"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(cwd2)
@@ -120,6 +120,22 @@ esac
 	}
 	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read selected: sha=%q graph=%+v err=%v", sha, got, err)
+	}
+	for _, settings := range []string{
+		`{"source_root":"web","exclude":["web/gen"]}`,
+		`{"source_root":"web","exclude":["web/gen","web/z"],"max_file_bytes":262143}`,
+	} {
+		if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		different, err := Open(ctx, second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sha, got, err := different.Read(ctx, selected)
+		if err != nil || sha != selected || got != nil {
+			t.Fatalf("different selection %s: sha=%q graph=%+v err=%v", settings, sha, got, err)
+		}
 	}
 	sha, got, err = reader.Read(ctx, "")
 	if err != nil || sha != head || got != nil {
@@ -139,6 +155,43 @@ esac
 	sha, got, err = otherRoot.Read(ctx, selected)
 	if err != nil || sha != selected || got != nil {
 		t.Fatalf("Read different root: sha=%q graph=%+v err=%v", sha, got, err)
+	}
+}
+
+func TestSelectionSettingsErrors(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	ctx := context.Background()
+	path, err := ConfigPath(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []string{
+		`{"max_file_bytes":0}`, `{"max_file_bytes":-1}`, `{"max_file_bytes":1.5}`,
+		`{"max_file_bytes":null}`, `{"max_file_bytes":"42"}`,
+		`{"source_root":"web/app","exclude":["web"]}`,
+		`{"exclude":["../outside"]}`, `{"exclude":[""]}`,
+	} {
+		if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, repo); err == nil {
+			t.Errorf("invalid settings accepted: %s", settings)
+		}
 	}
 }
 

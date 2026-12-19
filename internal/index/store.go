@@ -18,8 +18,9 @@ import (
 )
 
 type Store struct {
-	Repo, SourceRoot, Dir string
-	common                string
+	source.Selection
+	Repo, Dir string
+	common    string
 }
 
 func ConfigPath(ctx context.Context, repo string) (string, error) {
@@ -49,7 +50,9 @@ func Open(ctx context.Context, repo string) (Store, error) {
 		return Store{}, err
 	}
 	var config struct {
-		SourceRoot *string `json:"source_root"`
+		SourceRoot   *string         `json:"source_root"`
+		Exclude      []string        `json:"exclude"`
+		MaxFileBytes json.RawMessage `json:"max_file_bytes"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -72,7 +75,16 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if config.SourceRoot != nil {
 		root = *config.SourceRoot
 	}
-	root, err = source.SelectRoot(root)
+	maxFileBytes := source.DefaultMaxFileBytes
+	if config.MaxFileBytes != nil {
+		if string(config.MaxFileBytes) == "null" {
+			return Store{}, fmt.Errorf("max_file_bytes must be a positive integer")
+		}
+		if err := json.Unmarshal(config.MaxFileBytes, &maxFileBytes); err != nil {
+			return Store{}, fmt.Errorf("parse max_file_bytes: %w", err)
+		}
+	}
+	selection, err := source.Select(root, config.Exclude, maxFileBytes)
 	if err != nil {
 		return Store{}, err
 	}
@@ -80,7 +92,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("cache directory: %w", err)
 	}
-	return Store{Repo: repo, SourceRoot: root, Dir: filepath.Join(cache, "helios"), common: common}, nil
+	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common}, nil
 }
 
 func commonDir(ctx context.Context, repo string) (string, error) {
@@ -103,7 +115,7 @@ func commonDir(ctx context.Context, repo string) (string, error) {
 func (s Store) Build(ctx context.Context, revision, cbm string) (string, error) {
 	var snapshot graph.Graph
 	var sha string
-	err := source.WithCommit(ctx, s.Repo, revision, s.SourceRoot, func(root, prefix, resolved string) error {
+	err := source.WithCommit(ctx, s.Repo, revision, s.Selection, func(root, prefix, resolved string) error {
 		g, err := graph.Extract(ctx, cbm, root, prefix)
 		if err != nil {
 			return err
@@ -149,7 +161,11 @@ func (s Store) Read(ctx context.Context, revision string) (string, *graph.Graph,
 }
 
 func (s Store) path(sha string) string {
-	root := filepath.ToSlash(s.SourceRoot)
-	key := sha256.Sum256([]byte(s.common + "\x00" + root + "\x00" + sha))
+	data, _ := json.Marshal(struct {
+		Common    string
+		SHA       string
+		Selection source.Selection
+	}{s.common, sha, s.Selection})
+	key := sha256.Sum256(data)
 	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json")
 }

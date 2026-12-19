@@ -9,8 +9,56 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 )
+
+const DefaultMaxFileBytes int64 = 262144
+
+type Selection struct {
+	SourceRoot   string
+	Exclude      []string
+	MaxFileBytes int64
+}
+
+func Select(sourceRoot string, exclude []string, maxFileBytes int64) (Selection, error) {
+	root, err := SelectRoot(sourceRoot)
+	if err != nil {
+		return Selection{}, err
+	}
+	if maxFileBytes <= 0 {
+		return Selection{}, fmt.Errorf("max_file_bytes must be positive")
+	}
+	var paths []string
+	for _, path := range exclude {
+		if path == "" {
+			return Selection{}, fmt.Errorf("exclude path is empty")
+		}
+		rel := filepath.Clean(path)
+		if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return Selection{}, fmt.Errorf("exclude path must stay inside repository")
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." || root == rel || strings.HasPrefix(filepath.ToSlash(root), rel+"/") {
+			return Selection{}, fmt.Errorf("exclude path %q excludes source root", path)
+		}
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	paths = compact(paths)
+	return Selection{SourceRoot: root, Exclude: paths, MaxFileBytes: maxFileBytes}, nil
+}
+
+func compact(paths []string) []string {
+	var result []string
+	for _, path := range paths {
+		if len(result) == 0 || result[len(result)-1] != path {
+			result = append(result, path)
+		}
+	}
+	return result
+}
 
 // SelectRoot validates and normalizes a repository-relative source root.
 func SelectRoot(sourceRoot string) (string, error) {
@@ -28,19 +76,15 @@ func SelectRoot(sourceRoot string) (string, error) {
 }
 
 // WithCommit materializes regular files from revision/sourceRoot for the duration of use.
-func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func(root, prefix, sha string) error) error {
-	rel := sourceRoot
+func WithCommit(ctx context.Context, repo, revision string, selection Selection, use func(root, prefix, sha string) error) error {
+	rel := selection.SourceRoot
 	sha, err := ResolveCommit(ctx, repo, revision)
 	if err != nil {
 		return err
 	}
-	args := []string{"ls-tree", "-r", "-z", "--full-tree", sha}
+	args := []string{"-C", repo, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha}
 	if rel != "." {
 		args = append(args, "--", filepath.ToSlash(rel))
-	}
-	tree, err := git(ctx, repo, args...)
-	if err != nil {
-		return err
 	}
 	base, err := os.MkdirTemp("", "helios-source-")
 	if err != nil {
@@ -63,20 +107,45 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 	var ids []string
 	var paths []string
 	foundDir := rel == "."
-	for _, entry := range bytes.Split(tree, []byte{0}) {
-		if len(entry) == 0 {
-			continue
+	cmd := exec.CommandContext(ctx, "git", args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("git ls-tree: %w", err)
+	}
+	reader := bufio.NewReader(stdout)
+	var treeErr error
+	for {
+		entry, err := reader.ReadBytes(0)
+		if err == io.EOF && len(entry) == 0 {
+			break
 		}
+		if err != nil {
+			treeErr = err
+			break
+		}
+		entry = entry[:len(entry)-1]
 		meta, name, ok := bytes.Cut(entry, []byte{'\t'})
 		if !ok {
-			return fmt.Errorf("invalid git tree entry")
+			treeErr = fmt.Errorf("invalid git tree entry")
+			break
 		}
 		fields := strings.Fields(string(meta))
 		p := string(name)
 		if rel != "." && strings.HasPrefix(p, prefix) {
 			foundDir = true
 		}
-		if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") {
+		if len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil {
+			treeErr = fmt.Errorf("invalid git tree size: %w", err)
+			break
+		}
+		if size > selection.MaxFileBytes || selection.excludes(p) {
 			continue
 		}
 		if rel != "." {
@@ -92,8 +161,16 @@ func WithCommit(ctx context.Context, repo, revision, sourceRoot string, use func
 		ids = append(ids, fields[2])
 		paths = append(paths, p)
 	}
+	if treeErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	if err := cmd.Wait(); treeErr != nil {
+		return treeErr
+	} else if err != nil {
+		return fmt.Errorf("git ls-tree: %w", err)
+	}
 	if !foundDir {
-		return fmt.Errorf("source root %q is not a directory in revision %s", sourceRoot, sha)
+		return fmt.Errorf("source root %q is not a directory in revision %s", rel, sha)
 	}
 	if len(ids) > 0 {
 		if err := readBatch(ctx, repo, ids, paths, root); err != nil {
@@ -148,6 +225,19 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 			readErr = err
 			break
 		}
+		n := min(size, 8192)
+		sample := make([]byte, n)
+		if _, err := io.ReadFull(reader, sample); err != nil {
+			readErr = err
+			break
+		}
+		if bytes.IndexByte(sample, 0) >= 0 {
+			if _, err := io.CopyN(io.Discard, reader, size-n+1); err != nil {
+				readErr = err
+				break
+			}
+			continue
+		}
 		dest := filepath.Join(root, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 			readErr = err
@@ -158,7 +248,10 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 			readErr = err
 			break
 		}
-		_, copyErr := io.CopyN(f, reader, size)
+		_, copyErr := f.Write(sample)
+		if copyErr == nil {
+			_, copyErr = io.CopyN(f, reader, size-n)
+		}
 		closeErr := f.Close()
 		if copyErr != nil {
 			readErr = copyErr
@@ -182,6 +275,15 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 		return fmt.Errorf("git cat-file: %w", err)
 	}
 	return nil
+}
+
+func (s Selection) excludes(path string) bool {
+	for _, excluded := range s.Exclude {
+		if path == excluded || strings.HasPrefix(path, excluded+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func excluded(path string) bool {
