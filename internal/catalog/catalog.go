@@ -25,13 +25,28 @@ type File struct {
 	Digest string
 }
 
-type Base struct {
+type View struct {
 	FamilyID      string
 	Contract      semantic.Contract
 	Version       string
 	PolicyDigest  string
 	ContentDigest string
-	Files         []File
+}
+
+type Base struct {
+	View
+	Files []File
+}
+
+type Change struct {
+	Path    string
+	Digest  string
+	Deleted bool
+}
+
+type Delta struct {
+	View
+	Changes []Change
 }
 
 func connect(path string) (*Catalog, error) {
@@ -67,23 +82,27 @@ func Create(ctx context.Context, path string) (*Catalog, error) {
 	}
 	_, err = c.db.ExecContext(ctx, `
 CREATE TABLE families (
-  id TEXT PRIMARY KEY, contract BLOB NOT NULL UNIQUE,
-  version TEXT NOT NULL, policy_digest TEXT NOT NULL, content_digest TEXT NOT NULL
+  id TEXT PRIMARY KEY, contract BLOB NOT NULL UNIQUE
+);
+CREATE TABLE views (
+  family TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+  policy_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
+  PRIMARY KEY (family, name), FOREIGN KEY (family) REFERENCES families(id)
 );
 CREATE TABLE files (
-  family TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
-  PRIMARY KEY (family, path), FOREIGN KEY (family) REFERENCES families(id)
+  family TEXT NOT NULL, view TEXT NOT NULL, path TEXT NOT NULL, digest TEXT,
+  PRIMARY KEY (family, view, path), FOREIGN KEY (family, view) REFERENCES views(family, name)
 );
 CREATE TABLE vectors (
   family TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL,
   PRIMARY KEY (family, key), FOREIGN KEY (family) REFERENCES families(id)
 );
 CREATE TABLE occurrences (
-  family TEXT NOT NULL, path TEXT NOT NULL, ordinal INTEGER NOT NULL,
+  family TEXT NOT NULL, view TEXT NOT NULL, path TEXT NOT NULL, ordinal INTEGER NOT NULL,
   start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, text TEXT NOT NULL,
   language TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, key BLOB NOT NULL,
-  PRIMARY KEY (family, path, ordinal),
-  FOREIGN KEY (family, path) REFERENCES files(family, path),
+  PRIMARY KEY (family, view, path, ordinal),
+  FOREIGN KEY (family, view, path) REFERENCES files(family, view, path),
   FOREIGN KEY (family, key) REFERENCES vectors(family, key)
 );`)
 	if err != nil {
@@ -114,22 +133,65 @@ func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Resul
 	if err != nil {
 		return err
 	}
-	id := base.Contract.ID()
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO families VALUES (?, ?, ?, ?, ?)`,
-		id, contract, base.Version, base.PolicyDigest, base.ContentDigest)
-	if err != nil {
+	id := base.Contract.ID()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO families VALUES (?, ?)`, id, contract); err != nil {
+		return err
+	}
+	if err := insertView(ctx, tx, id, "", base.View); err != nil {
 		return err
 	}
 	for _, file := range base.Files {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, ?, ?)`, id, file.Path, file.Digest); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, ?, ?, ?)`, id, "", file.Path, file.Digest); err != nil {
 			return err
 		}
 	}
+	if err := insertResult(ctx, tx, id, "", result); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SaveDelta publishes a named view containing only changed paths.
+func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, result semantic.Result) error {
+	if name == "" {
+		return fmt.Errorf("delta name is empty")
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id := delta.Contract.ID()
+	if err := insertView(ctx, tx, id, name, delta.View); err != nil {
+		return err
+	}
+	for _, change := range delta.Changes {
+		var digest any = change.Digest
+		if change.Deleted {
+			digest = nil
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, ?, ?, ?)`, id, name, change.Path, digest); err != nil {
+			return err
+		}
+	}
+	if err := insertResult(ctx, tx, id, name, result); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertView(ctx context.Context, tx *sql.Tx, id, name string, view View) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO views VALUES (?, ?, ?, ?, ?)`,
+		id, name, view.Version, view.PolicyDigest, view.ContentDigest)
+	return err
+}
+
+func insertResult(ctx context.Context, tx *sql.Tx, id, name string, result semantic.Result) error {
 	for _, vector := range result.NewVectors {
 		value := make([]byte, 4*len(vector.Values))
 		for i, v := range vector.Values {
@@ -141,41 +203,60 @@ func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Resul
 	}
 	ordinals := make(map[string]int)
 	for _, o := range result.Occurrences {
-		_, err := tx.ExecContext(ctx, `INSERT INTO occurrences VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, o.Path, ordinals[o.Path], o.StartLine, o.EndLine, o.Text, o.Language, o.Kind, o.Scope, o.Key[:])
+		_, err := tx.ExecContext(ctx, `INSERT INTO occurrences VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, name, o.Path, ordinals[o.Path], o.StartLine, o.EndLine, o.Text, o.Language, o.Kind, o.Scope, o.Key[:])
 		if err != nil {
 			return err
 		}
 		ordinals[o.Path]++
 	}
-	return tx.Commit()
+	return nil
 }
 
-// Base returns sql.ErrNoRows when no base matches the contract.
-func (c *Catalog) Base(ctx context.Context, contract semantic.Contract) (Base, error) {
+// View returns metadata for the selected view, or sql.ErrNoRows if it is unknown.
+func (c *Catalog) View(ctx context.Context, contract semantic.Contract, name string) (View, error) {
 	data, err := json.Marshal(contract)
 	if err != nil {
-		return Base{}, err
+		return View{}, err
 	}
-	base := Base{Contract: contract}
-	err = c.db.QueryRowContext(ctx, `SELECT id, version, policy_digest, content_digest FROM families WHERE contract = ?`, data).
-		Scan(&base.FamilyID, &base.Version, &base.PolicyDigest, &base.ContentDigest)
+	view := View{Contract: contract}
+	err = c.db.QueryRowContext(ctx, `SELECT f.id, v.version, v.policy_digest, v.content_digest
+FROM families f JOIN views v ON v.family = f.id WHERE f.contract = ? AND v.name = ?`, data, name).
+		Scan(&view.FamilyID, &view.Version, &view.PolicyDigest, &view.ContentDigest)
 	if err != nil {
-		return Base{}, err
+		return View{}, err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT path, digest FROM files WHERE family = ? ORDER BY path`, base.FamilyID)
+	return view, nil
+}
+
+func (c *Catalog) requireView(ctx context.Context, familyID, name string) error {
+	var exists int
+	return c.db.QueryRowContext(ctx, `SELECT 1 FROM views WHERE family = ? AND name = ?`, familyID, name).Scan(&exists)
+}
+
+// Files returns the visible files in path order.
+func (c *Catalog) Files(ctx context.Context, familyID, name string) ([]File, error) {
+	if err := c.requireView(ctx, familyID, name); err != nil {
+		return nil, err
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT path, digest FROM files f
+WHERE family = ? AND ((view = ? AND digest IS NOT NULL) OR
+(view = '' AND ? != '' AND NOT EXISTS
+ (SELECT 1 FROM files d WHERE d.family = f.family AND d.view = ? AND d.path = f.path)))
+ORDER BY path`, familyID, name, name, name)
 	if err != nil {
-		return Base{}, err
+		return nil, err
 	}
 	defer rows.Close()
+	var files []File
 	for rows.Next() {
 		var f File
 		if err := rows.Scan(&f.Path, &f.Digest); err != nil {
-			return Base{}, err
+			return nil, err
 		}
-		base.Files = append(base.Files, f)
+		files = append(files, f)
 	}
-	return base, rows.Err()
+	return files, rows.Err()
 }
 
 // Find returns only requested keys, suitable for semantic.Prepare.
@@ -214,11 +295,17 @@ func (c *Catalog) Find(ctx context.Context, familyID string, keys []semantic.Key
 }
 
 // Walk visits occurrences in path and per-file order without loading the index.
-func (c *Catalog) Walk(ctx context.Context, familyID string, visit func(semantic.Occurrence, []float32) error) error {
+func (c *Catalog) Walk(ctx context.Context, familyID, name string, visit func(semantic.Occurrence, []float32) error) error {
+	if err := c.requireView(ctx, familyID, name); err != nil {
+		return err
+	}
 	rows, err := c.db.QueryContext(ctx, `SELECT o.path, o.start_line, o.end_line, o.text,
 o.language, o.kind, o.scope, o.key, v.value FROM occurrences o
 JOIN vectors v ON v.family = o.family AND v.key = o.key
-WHERE o.family = ? ORDER BY o.path, o.ordinal`, familyID)
+WHERE o.family = ? AND (o.view = ? OR
+(o.view = '' AND ? != '' AND NOT EXISTS
+ (SELECT 1 FROM files d WHERE d.family = o.family AND d.view = ? AND d.path = o.path)))
+ORDER BY o.path, o.ordinal`, familyID, name, name, name)
 	if err != nil {
 		return err
 	}
