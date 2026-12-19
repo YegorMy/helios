@@ -119,9 +119,19 @@ func addSemanticMatches(groups map[End]*candidate, sha string, matches []semanti
 			}
 		}
 	}
+edges:
 	for _, edge := range g.Edges {
 		if edge.Kind == "calls" && anchors[edge.To] {
-			addGraphEdge(groups, sha, g, edge, edge.From, 0)
+			reason := graphEdgeReason(g, edge)
+			if c := groups[*reason.From]; c != nil {
+				for _, existing := range c.reasons {
+					if existing.Source == "graph" && existing.Kind == "calls" &&
+						*existing.From == *reason.From && *existing.To == *reason.To && existing.CallLine == reason.CallLine {
+						continue edges
+					}
+				}
+			}
+			addCandidate(groups, sha, *reason.From, 0, 0, reason)
 		}
 	}
 }
