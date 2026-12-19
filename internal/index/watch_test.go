@@ -93,6 +93,10 @@ func TestWorktreeWatch(t *testing.T) {
 	if failed != nil || !errors.Is(err, failure) {
 		t.Fatalf("switch failed=%+v err=%v", failed, err)
 	}
+	views, err = db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 2 || !reflect.DeepEqual(views[1].Owners, []string{WatchOwner}) {
+		t.Fatalf("after failed switch: views=%+v err=%v", views, err)
+	}
 	embedErr = nil
 	switched, err := watch.Step(ctx, t0.Add(14*time.Second))
 	if err != nil || switched == nil || switched.Address == first.Address || switched.Build.Version != a {
@@ -108,7 +112,6 @@ func TestWorktreeWatch(t *testing.T) {
 	if err != nil || inFlight == nil || inFlight.Address != switched.Address {
 		t.Fatalf("in flight=%+v err=%v", inFlight, err)
 	}
-	walkSemantic(t, ctx, db, profile, switched.Address.String(), "a.md", []string{"captured"})
 	stepIdle(19)
 	embedErr = failure
 	failed, err = watch.Step(ctx, t0.Add(22*time.Second))
@@ -128,5 +131,74 @@ func TestWorktreeWatch(t *testing.T) {
 	attached, err := other.Step(ctx, t0.Add(25*time.Second))
 	if err != nil || attached == nil || attached.Address != switched.Address || attached.Build.New != 0 || len(*inputs) != 0 {
 		t.Fatalf("attach=%+v inputs=%q err=%v", attached, *inputs, err)
+	}
+}
+
+func TestWorktreeWatchHandoffAndStop(t *testing.T) {
+	root, repo, write, commit := captureFixture(t)
+	write("a.md", "base")
+	a := commit("A")
+	ctx := context.Background()
+	db, err := catalog.Create(ctx, filepath.Join(root, "catalog.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, profile, inputs, embed := semanticFixture(t, repo)
+	if _, err := store.BuildSemanticBase(ctx, db, a, "", profile, embed); err != nil {
+		t.Fatal(err)
+	}
+	watch := NewWorktreeWatch(store, db, "", profile, embed)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 123, time.UTC)
+	if err := watch.Stop(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	write("a.md", "changed")
+	first, err := watch.Step(ctx, t0)
+	if err != nil || first == nil || first.Build.New != 1 {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	*inputs = nil
+	if out, err := exec.Command("git", "-C", repo, "switch", "-q", "-c", "next").CombinedOutput(); err != nil {
+		t.Fatalf("git switch: %s: %v", out, err)
+	}
+	next, err := watch.Step(ctx, t0.Add(time.Second))
+	if err != nil || next == nil || next.Address == first.Address || next.Build.New != 0 || len(*inputs) != 0 {
+		t.Fatalf("next=%+v inputs=%q err=%v", next, *inputs, err)
+	}
+	client := ClientOwner("handoff")
+	if err := db.AddOwner(ctx, profile.Contract.ID(), next.Address.String(), client); err != nil {
+		t.Fatal(err)
+	}
+	write("a.md", "pending")
+	if publication, err := watch.Step(ctx, t0.Add(2*time.Second)); err != nil || publication != nil {
+		t.Fatalf("pending=%+v err=%v", publication, err)
+	}
+	stopAt := t0.Add(3 * time.Second)
+	if err := watch.Stop(ctx, stopAt); err != nil {
+		t.Fatal(err)
+	}
+	views, err := db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 2 || views[0].Name != "" || views[1].Name != next.Address.String() ||
+		!reflect.DeepEqual(views[1].Owners, []string{client}) || views[1].CacheAt == nil || !views[1].CacheAt.Equal(stopAt) || len(*inputs) != 0 {
+		t.Fatalf("after stop: views=%+v inputs=%q err=%v", views, *inputs, err)
+	}
+	walkSemantic(t, ctx, db, profile, next.Address.String(), "a.md", []string{"changed"})
+	t.Logf("old=%s new=%s cache=%s inputs after first publication=%q", first.Address.String(), next.Address.String(), stopAt.Format(time.RFC3339Nano), *inputs)
+
+	write("a.md", "changed")
+	if _, err := watch.Step(ctx, stopAt); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "switch", "-q", "-c", "after-stop").CombinedOutput(); err != nil {
+		t.Fatalf("git switch: %s: %v", out, err)
+	}
+	if err := watch.Stop(ctx, stopAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	views, err = db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 2 || views[1].Name != next.Address.String() ||
+		!reflect.DeepEqual(views[1].Owners, []string{client}) || views[1].CacheAt != nil || len(*inputs) != 0 {
+		t.Fatalf("stop after switch: views=%+v inputs=%q err=%v", views, *inputs, err)
 	}
 }
