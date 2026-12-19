@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -135,9 +136,6 @@ func match(n graph.Node, q Query, words []questionWord) int {
 				rank = 1
 			}
 		}
-		if name != "" && utf8.RuneCountInString(word.short) >= 2 && strings.Contains(name, word.short) {
-			rank = 2
-		}
 	}
 	return rank
 }
@@ -148,9 +146,9 @@ type questionWord struct {
 }
 
 func questionWords(question string, g *graph.Graph) []questionWord {
-	paths := make(map[string]bool)
+	files := make(map[string]bool)
 	for _, n := range g.Nodes {
-		paths[strings.ToLower(n.File)] = true
+		files[strings.ToLower(path.Base(n.File))] = true
 	}
 	parts := strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
@@ -159,7 +157,7 @@ func questionWords(question string, g *graph.Graph) []questionWord {
 	for _, part := range parts {
 		part = strings.TrimRight(part, ".")
 		word := questionWord{full: part}
-		if !strings.Contains(part, "/") && !paths[part] {
+		if !strings.Contains(part, "/") && !files[part] {
 			if dot := strings.LastIndex(part, "."); dot >= 0 {
 				word.short = part[dot+1:]
 			}

@@ -91,6 +91,12 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{File: "other/priceextra.go", Type: "file"},
 		{File: "symbols.go", Name: "PriceExtraLong", Type: "function", Line: 1},
 		{File: "symbols.go", Name: "pkg.PriceExtraLong", Type: "function", Line: 2},
+		{File: "cmd/tool/main.go", Type: "file"},
+		{File: "symbols.go", Name: "Go", Type: "function", Line: 3},
+		{File: "symbols.go", Name: "historyGoalFor", Type: "function", Line: 4},
+		{File: "symbols.go", Name: "goRead", Type: "function", Line: 5},
+		{File: "symbols.go", Name: "parseGo", Type: "function", Line: 6},
+		{File: "symbols.go", Name: "main.goHelper", Type: "function", Line: 7},
 	}}
 	for _, tc := range []struct {
 		question string
@@ -99,7 +105,8 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"price.go.", []End{{Path: "price.go"}, {Path: "pkg/price.go"}}},
 		{"missing/price.go", nil},
 		{"price.g", []End{{Path: "pkg/price.go"}, {Path: "price.go"}}},
-		{"pkg.PriceExtra", []End{{Path: "symbols.go", Symbol: "PriceExtraLong", Line: 1}, {Path: "symbols.go", Symbol: "pkg.PriceExtraLong", Line: 2}}},
+		{"pkg.PriceExtra", []End{{Path: "symbols.go", Symbol: "pkg.PriceExtraLong", Line: 2}}},
+		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
 			result, err := Search(context.Background(), Query{Question: tc.question}, reader(g))
