@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/mcpserver"
+	"github.com/YegorMy/helios/internal/research"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const usage = `Usage:
+  helios index --repo DIR --cbm PATH [--revision REV]
+  helios research --repo DIR
+  helios mcp --repo DIR
+
+Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
+MCP serves research_code over stdio. Neither search command builds an index.
+`
+
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		_, err := io.WriteString(out, usage)
+		return err
+	}
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	command := args[0]
+	if command != "index" && command != "research" && command != "mcp" {
+		return fmt.Errorf("unknown command %q\n%s", command, usage)
+	}
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	repo := flags.String("repo", "", "")
+	var cbm, revision *string
+	if command == "index" {
+		cbm = flags.String("cbm", "", "")
+		revision = flags.String("revision", "", "")
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, err = io.WriteString(out, usage)
+			return err
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	if *repo == "" {
+		return errors.New("--repo is required")
+	}
+	if command == "index" && *cbm == "" {
+		return errors.New("--cbm is required")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return fmt.Errorf("cache directory: %w", err)
+	}
+	store := index.Store{Repo: *repo, SourceRoot: ".", Dir: filepath.Join(cache, "helios")}
+	if command == "index" {
+		path, err := filepath.Abs(*cbm)
+		if err != nil {
+			return fmt.Errorf("CBM path: %w", err)
+		}
+		sha, err := store.Build(ctx, *revision, path)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(struct {
+			Revision string `json:"revision"`
+		}{Revision: sha})
+	}
+	search := func(ctx context.Context, query research.Query) (research.Result, error) {
+		return research.Search(ctx, query, store.Read)
+	}
+	if command == "mcp" {
+		return mcpserver.New(search).Run(ctx, &mcp.StdioTransport{})
+	}
+	var query research.Query
+	decoder := json.NewDecoder(in)
+	if err := decoder.Decode(&query); err != nil {
+		return fmt.Errorf("read query: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("read query: expected one JSON value")
+		}
+		return fmt.Errorf("read query: %w", err)
+	}
+	result, err := search(ctx, query)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
+}
