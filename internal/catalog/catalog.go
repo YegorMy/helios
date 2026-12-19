@@ -104,7 +104,8 @@ CREATE TABLE occurrences (
   PRIMARY KEY (family, view, path, ordinal),
   FOREIGN KEY (family, view, path) REFERENCES files(family, view, path),
   FOREIGN KEY (family, key) REFERENCES vectors(family, key)
-);`)
+);
+CREATE INDEX occurrences_family_key ON occurrences(family, key);`)
 	if err != nil {
 		c.Close()
 		return nil, err
@@ -181,6 +182,127 @@ func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, resul
 	}
 	if err := insertResult(ctx, tx, id, name, result); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// AdvanceBase publishes changed paths while preserving each named view.
+func (c *Catalog) AdvanceBase(ctx context.Context, base View, changes []Change, result semantic.Result) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id := base.Contract.ID()
+	updated, err := tx.ExecContext(ctx, `UPDATE views SET version = ?, policy_digest = ?, content_digest = ?
+WHERE family = ? AND name = ''`, base.Version, base.PolicyDigest, base.ContentDigest, id)
+	if err != nil {
+		return err
+	}
+	if n, err := updated.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+
+	keys := make(map[semantic.Key]struct{})
+	for _, change := range changes {
+		rows, err := tx.QueryContext(ctx, `SELECT o.key FROM views v CROSS JOIN occurrences o
+ON o.family = v.family AND o.view = v.name AND o.path = ? WHERE v.family = ?`, change.Path, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return err
+			}
+			var key semantic.Key
+			copy(key[:], raw)
+			keys[key] = struct{}{}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+
+		type previous struct {
+			name     string
+			hasDelta bool
+			delta    sql.NullString
+			base     sql.NullString
+		}
+		rows, err = tx.QueryContext(ctx, `SELECT v.name, d.path IS NOT NULL, d.digest, b.digest
+FROM views v
+LEFT JOIN files d ON d.family = v.family AND d.view = v.name AND d.path = ?
+LEFT JOIN files b ON b.family = v.family AND b.view = '' AND b.path = ?
+WHERE v.family = ? AND v.name != ''`, change.Path, change.Path, id)
+		if err != nil {
+			return err
+		}
+		var views []previous
+		for rows.Next() {
+			var v previous
+			if err := rows.Scan(&v.name, &v.hasDelta, &v.delta, &v.base); err != nil {
+				rows.Close()
+				return err
+			}
+			views = append(views, v)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		next := sql.NullString{String: change.Digest, Valid: !change.Deleted}
+		if !next.Valid {
+			next.String = ""
+		}
+		for _, v := range views {
+			if v.hasDelta && v.delta == next {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM occurrences WHERE family = ? AND view = ? AND path = ?`, id, v.name, change.Path); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = ? AND path = ?`, id, v.name, change.Path); err != nil {
+					return err
+				}
+			} else if !v.hasDelta && v.base != next {
+				var digest any
+				if v.base.Valid {
+					digest = v.base.String
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, ?, ?, ?)`, id, v.name, change.Path, digest); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO occurrences
+SELECT family, ?, path, ordinal, start_line, end_line, text, language, kind, scope, key
+FROM occurrences WHERE family = ? AND view = '' AND path = ?`, v.name, id, change.Path); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM occurrences WHERE family = ? AND view = '' AND path = ?`, id, change.Path); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = '' AND path = ?`, id, change.Path); err != nil {
+			return err
+		}
+		if !change.Deleted {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, '', ?, ?)`, id, change.Path, change.Digest); err != nil {
+				return err
+			}
+		}
+	}
+	if err := insertResult(ctx, tx, id, "", result); err != nil {
+		return err
+	}
+	for key := range keys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vectors WHERE family = ? AND key = ?
+AND NOT EXISTS (SELECT 1 FROM occurrences WHERE family = ? AND key = ?)`, id, key[:], id, key[:]); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
