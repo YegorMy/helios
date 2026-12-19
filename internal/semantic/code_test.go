@@ -75,7 +75,7 @@ func TestCodeChunksIntegration(t *testing.T) {
 		}
 		return vectors, nil
 	}
-	result, err := Prepare(ctx, "contract", fragments, find, embed)
+	result, err := prepareAndExecute(ctx, "contract", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestCodeChunksIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reused, err := Prepare(ctx, "contract", append(repeatedFirst, repeatedSecond...), find, embed)
+	reused, err := prepareAndExecute(ctx, "contract", append(repeatedFirst, repeatedSecond...), find, embed)
 	if err != nil || reused.Found != 3 || len(reused.NewVectors) != 0 ||
 		!reflect.DeepEqual(reused.Occurrences, result.Occurrences) || len(sent) != 3 {
 		t.Fatalf("reuse: %#v, %v, sent: %#v", reused, err, sent)

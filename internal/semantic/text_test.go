@@ -29,7 +29,7 @@ func TestTextChunksPrepare(t *testing.T) {
 	}
 	prepare := func(name, text string) Result {
 		t.Helper()
-		result, err := Prepare(ctx, "contract", TextChunks(name, text, 2), find, embed)
+		result, err := prepareAndExecute(ctx, "contract", TextChunks(name, text, 2), find, embed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestTextChunksMetadataDoesNotChangeKey(t *testing.T) {
 	embed := func(context.Context, []string) ([][]float32, error) {
 		return [][]float32{{1}}, nil
 	}
-	first, err := Prepare(context.Background(), "contract", fragments, find, embed)
+	first, err := prepareAndExecute(context.Background(), "contract", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestTextChunksMetadataDoesNotChangeKey(t *testing.T) {
 		t.Fatalf("metadata: %#v", first.Occurrences[0])
 	}
 	fragments[0].Language, fragments[0].Kind = "other", "other"
-	second, err := Prepare(context.Background(), "contract", fragments, find, embed)
+	second, err := prepareAndExecute(context.Background(), "contract", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
