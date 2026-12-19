@@ -64,7 +64,7 @@ func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, o
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	if err := publishNamed(ctx, c, capture.Address.String(), owner, capture.Create, capture.Delta, result); err != nil {
+	if err := publishNamed(ctx, s.Repo, c, capture.Address, owner, capture.Create, capture.Delta, result); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
 	return capture.Address, build, nil
@@ -104,13 +104,21 @@ func (s Store) updateSemanticCommitSource(ctx context.Context, c *catalog.Catalo
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	if err := publishNamed(ctx, c, address.String(), owner, create, delta, result); err != nil {
+	if err := publishNamed(ctx, s.Repo, c, address, owner, create, delta, result); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
 	return address, build, nil
 }
 
-func publishNamed(ctx context.Context, c *catalog.Catalog, name, owner string, create bool, delta catalog.Delta, result semantic.Result) error {
+func publishNamed(ctx context.Context, repo string, c *catalog.Catalog, address source.Address, owner string, create bool, delta catalog.Delta, result semantic.Result) error {
+	name := address.String()
+	state, err := source.ReconcileAddress(ctx, repo, address)
+	if err != nil {
+		return fmt.Errorf("reconcile %s: %w", name, err)
+	}
+	if state != source.SourcePresent {
+		return fmt.Errorf("source %s: %s", name, state)
+	}
 	if create {
 		return c.SaveDelta(ctx, name, catalog.Retention{Owner: &owner}, delta, result)
 	}
