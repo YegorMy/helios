@@ -65,7 +65,7 @@ var queries = []struct {
 }{
 	{"files", "MATCH (f:File) RETURN f.file_path"},
 	{"defines", "MATCH (a)-[:DEFINES]->(b) RETURN a.file_path,b.name,b.start_line,b.label,b.end_line"},
-	{"calls", "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,r.line,r.strategy"},
+	{"calls", "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,properties(r)"},
 	{"imports", "MATCH (a)-[:IMPORTS]->(b) RETURN a.file_path,b.file_path"},
 	{"reexports", "MATCH (a)-[:IMPORTS_VIA_REEXPORT]->(b) RETURN a.file_path,b.file_path"},
 }
@@ -140,7 +140,7 @@ func Extract(ctx context.Context, executable, root, prefix string) (Graph, error
 			if err := run(&page, args...); err != nil {
 				return Graph{}, err
 			}
-			width := map[string]int{"files": 1, "defines": 5, "calls": 10, "imports": 2, "reexports": 2}[q.name]
+			width := map[string]int{"files": 1, "defines": 5, "calls": 9, "imports": 2, "reexports": 2}[q.name]
 			for _, r := range page.Rows {
 				if len(r) < width {
 					return Graph{}, fmt.Errorf("CBM %s returned a short row", q.name)
@@ -159,7 +159,7 @@ func Extract(ctx context.Context, executable, root, prefix string) (Graph, error
 	if err := ctx.Err(); err != nil {
 		return Graph{}, err
 	}
-	return normalize(rows, prefix), nil
+	return normalize(rows, prefix)
 }
 
 func text(v json.RawMessage) string {
@@ -183,7 +183,7 @@ type definition struct {
 	line            int
 }
 
-func normalize(rows map[string][]row, prefix string) Graph {
+func normalize(rows map[string][]row, prefix string) (Graph, error) {
 	files := make(map[string]bool)
 	for _, r := range rows["files"] {
 		files[text(r[0])] = true
@@ -244,13 +244,35 @@ func normalize(rows map[string][]row, prefix string) Graph {
 		return i, true
 	}
 	for _, r := range rows["calls"] {
-		if strategy := text(r[9]); strategy == "unique_name" || strategy == "suffix_match" {
+		var encoded string
+		if err := json.Unmarshal(r[8], &encoded); err != nil {
+			return Graph{}, fmt.Errorf("CBM calls properties: %w", err)
+		}
+		var properties struct {
+			Strategy string `json:"strategy"`
+			Line     int    `json:"line"`
+			Lines    []int  `json:"lines"`
+		}
+		if err := json.Unmarshal([]byte(encoded), &properties); err != nil {
+			return Graph{}, fmt.Errorf("CBM calls properties: %w", err)
+		}
+		if properties.Strategy == "unique_name" || properties.Strategy == "suffix_match" {
 			continue
 		}
 		from, ok := endpoint(r[:4])
 		to, target := endpoint(r[4:8])
 		if ok && target {
-			edges[Edge{From: from, To: to, Kind: "calls", CallLine: line(r[8])}] = true
+			lines := properties.Lines
+			if len(lines) == 0 {
+				callLine := properties.Line
+				if callLine < 1 {
+					callLine = 0
+				}
+				lines = []int{callLine}
+			}
+			for _, callLine := range lines {
+				edges[Edge{From: from, To: to, Kind: "calls", CallLine: callLine}] = true
+			}
 		}
 	}
 	for _, pair := range []struct{ query, kind string }{{"imports", "imports"}, {"reexports", "imports_via_reexport"}} {
@@ -278,7 +300,7 @@ func normalize(rows map[string][]row, prefix string) Graph {
 		}
 		return a.CallLine < b.CallLine
 	})
-	return g
+	return g, nil
 }
 
 func resolveModule(files map[string]bool, name string) string {

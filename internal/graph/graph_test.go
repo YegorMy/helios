@@ -17,7 +17,7 @@ import (
 var fixtures = map[string]string{
 	"files":     `[["src/a.ts"],["src/lib/index.ts"],["src/lib/x.ts"],["src/lonely.ts"],["src/b.ts"],["src/amb.ts"],["src/amb.js"]]`,
 	"defines":   `[["src/a.ts","src/a.ts","1","Module","10"],["src/a.ts","temporary-project","0","Project","0"],["src/a.ts","run","2","Function","4"],["src/lib/x.ts","helper","1","Function","1"],["src/lib/x.ts","useIt","2","Function","5"],["src/lonely.ts","v","1","Variable","1"],["src/lib/x.ts","helper",1,"Function",1]]`,
-	"calls":     `[["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","2","same_module"],["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","2","unique_name"],["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","5","same_module"],["src/a.ts","run","2","Function","src/lib/x.ts","helper","1","Function","3","import_map_suffix"],["src/a.ts","src/a.ts","1","Module","src/lib/x.ts","useIt","2","Function","",null],["src/a.ts","run","2","Function","external.ts","f","1","Function",4,null],["src/a.ts","run","2","Function","src/lib/x.ts","useIt","2","Function","4","unique_name"],["src/lib/x.ts","helper","1","Function","src/a.ts","run","2","Function","1","suffix_match"]]`,
+	"calls":     `[["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","{\"strategy\":\"same_module\",\"line\":7,\"lines\":[2,5,2],\"args\":[{\"i\":0,\"e\":\"x\"}]}"],["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","{\"line\":2,\"strategy\":\"unique_name\"}"],["src/a.ts","run","2","Function","src/lib/x.ts","helper","1","Function","{\"line\":3,\"strategy\":\"import_map_suffix\"}"],["src/a.ts","src/a.ts","1","Module","src/lib/x.ts","useIt","2","Function","{}"],["src/a.ts","run","2","Function","external.ts","f","1","Function","{\"line\":4}"],["src/a.ts","run","2","Function","src/lib/x.ts","useIt","2","Function","{\"line\":4,\"strategy\":\"unique_name\"}"],["src/lib/x.ts","helper","1","Function","src/a.ts","run","2","Function","{\"line\":1,\"strategy\":\"suffix_match\"}"]]`,
 	"imports":   `[["src/a.ts","src/lib"],["src/lib/index.ts","src/lib/x"],["src/a.ts","react"],["src/b.ts","src/b.ts"],["src/a.ts","src/amb"]]`,
 	"reexports": `[["src/a.ts","src/lib/x.ts"]]`,
 }
@@ -62,20 +62,30 @@ func TestExcludePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows["imports"] = append(rows["imports"], incoming)
-	g := normalize(rows, "web/")
+	g, err := normalize(rows, "web/")
+	if err != nil {
+		t.Fatal(err)
+	}
 	g.ExcludePaths([]string{"web/src/a.ts"})
 
 	rows["files"] = slices.DeleteFunc(rows["files"], func(r row) bool {
 		return text(r[0]) == "src/a.ts"
 	})
-	if want := normalize(rows, "web/"); !reflect.DeepEqual(g, want) {
+	want, err := normalize(rows, "web/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(g, want) {
 		t.Fatalf("got %+v, want %+v", g, want)
 	}
 }
 
 func TestNormalize(t *testing.T) {
 	rows := fixtureRows(t)
-	g := normalize(rows, "web/")
+	g, err := normalize(rows, "web/")
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := nodeIndex(t, g, "web/src/a.ts", "")
 	x := nodeIndex(t, g, "web/src/lib/x.ts", "")
 	index := nodeIndex(t, g, "web/src/lib/index.ts", "")
@@ -112,7 +122,11 @@ func TestNormalize(t *testing.T) {
 			rows[k][i], rows[k][j] = rows[k][j], rows[k][i]
 		}
 	}
-	if other := normalize(rows, "web/"); !reflect.DeepEqual(g, other) {
+	other, err := normalize(rows, "web/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(g, other) {
 		t.Fatalf("order changed graph: %+v", other)
 	}
 }
@@ -199,6 +213,9 @@ func TestCBMHelper(t *testing.T) {
 	}
 	var rows []row
 	_ = json.Unmarshal([]byte(fixtures[kind]), &rows)
+	if kind == "calls" && mode == "invalid-properties" {
+		rows[0][8] = json.RawMessage(`"{invalid"`)
+	}
 	if !cursor {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"rows": rows[:1], "has_more": true, "next_cursor": "next"})
 	} else {
@@ -218,7 +235,11 @@ func TestExtractPagesAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := normalize(fixtureRows(t), "web/"); !reflect.DeepEqual(g, want) {
+	want, err := normalize(fixtureRows(t), "web/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(g, want) {
 		t.Fatalf("got %+v, want %+v", g, want)
 	}
 	data, err := os.ReadFile(log)
@@ -261,17 +282,23 @@ func TestExtractPagesAndIsolation(t *testing.T) {
 		if c.Args[2] != "query_graph" || (i%2 == 1) != strings.Contains(strings.Join(c.Args, " "), "--cursor next") {
 			t.Errorf("wrong page %d: %v", i, c.Args)
 		}
+		if strings.Contains(strings.Join(c.Args, " "), "CALLS") && !slices.Contains(c.Args, "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,properties(r)") {
+			t.Errorf("wrong calls query: %v", c.Args)
+		}
 	}
 }
 
 func TestExtractErrors(t *testing.T) {
 	root := t.TempDir()
-	for _, mode := range []string{"fail", "fail-later", "no-cursor"} {
+	for _, mode := range []string{"fail", "fail-later", "no-cursor", "invalid-properties"} {
 		t.Run(mode, func(t *testing.T) {
 			bin, _ := fakeCBM(t, mode)
 			g, err := Extract(context.Background(), bin, root, "")
 			if err == nil || g.Nodes != nil || g.Edges != nil {
 				t.Fatalf("got graph %+v, error %v", g, err)
+			}
+			if mode == "invalid-properties" && !strings.Contains(err.Error(), "CBM calls properties: invalid character") {
+				t.Fatalf("missing parse cause: %v", err)
 			}
 		})
 	}
