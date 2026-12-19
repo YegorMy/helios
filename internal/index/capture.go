@@ -140,6 +140,10 @@ func (s Store) ReadSemanticWorktreeState(ctx context.Context, c *catalog.Catalog
 	if err != nil {
 		return WorktreeState{}, err
 	}
+	return semanticWorktreeState(capture), nil
+}
+
+func semanticWorktreeState(capture WorktreeCapture) WorktreeState {
 	coverage := CoverageStale
 	if capture.Create {
 		coverage = CoverageBaseOnly
@@ -149,7 +153,7 @@ func (s Store) ReadSemanticWorktreeState(ctx context.Context, c *catalog.Catalog
 	return WorktreeState{
 		Address: capture.Address, IndexedVersion: capture.Previous.Version, IndexedDigest: capture.Previous.ContentDigest,
 		CurrentVersion: capture.Delta.Version, CurrentDigest: capture.Delta.ContentDigest, Coverage: coverage,
-	}, nil
+	}
 }
 
 func captureChanges(ctx context.Context, c *catalog.Catalog, view catalog.View, previousName, policy string, receive func(string, []byte) error, read func(func(source.Change) error) error) (catalog.Delta, error) {
