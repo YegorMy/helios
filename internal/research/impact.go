@@ -17,7 +17,45 @@ func groupEdge(g *graph.Graph, edge graph.Edge) edgeGroup {
 	return edgeGroup{kind: edge.Kind, from: from, to: to}
 }
 
-func affectedCallers(g *graph.Graph, changed source.ShownLines) []Reason {
+func impactCandidates(changes []source.FileDiff, before, after *graph.Graph, beforeSHA, afterSHA string) (map[End]*candidate, map[End]*candidate) {
+	left, right := make(map[End]*candidate), make(map[End]*candidate)
+	leftLines, rightLines := make(source.ShownLines), make(source.ShownLines)
+	addRange := func(groups map[End]*candidate, shown source.ShownLines, sha, path, kind string, side source.DiffSide) {
+		if len(side.Lines) == 0 {
+			return
+		}
+		endLine := side.Start + len(side.Lines) - 1
+		addCandidate(groups, sha, End{Path: path, Line: side.Start}, endLine, 2, Reason{Source: "git", Kind: kind})
+		shown[path] = append(shown[path], source.LineRange{Start: side.Start, End: endLine})
+	}
+	for _, change := range changes {
+		if len(change.Hunks) == 0 {
+			switch change.Kind {
+			case "added":
+				addCandidate(right, afterSHA, End{Path: change.Path}, 0, 2, Reason{Source: "git", Kind: change.Kind})
+			case "deleted":
+				addCandidate(left, beforeSHA, End{Path: change.Path}, 0, 2, Reason{Source: "git", Kind: change.Kind})
+			}
+		}
+		for _, hunk := range change.Hunks {
+			addRange(left, leftLines, beforeSHA, change.Path, change.Kind, hunk.Before)
+			addRange(right, rightLines, afterSHA, change.Path, change.Kind, hunk.After)
+		}
+	}
+	var leftChanges, rightChanges map[graph.Edge]string
+	if before != nil && after != nil {
+		leftChanges, rightChanges = edgeChanges(before, after, changes)
+	}
+	if before != nil {
+		addImpactEdges(left, beforeSHA, before, leftLines, leftChanges)
+	}
+	if after != nil {
+		addImpactEdges(right, afterSHA, after, rightLines, rightChanges)
+	}
+	return left, right
+}
+
+func addImpactEdges(groups map[End]*candidate, sha string, g *graph.Graph, changed source.ShownLines, changes map[graph.Edge]string) {
 	affected := make(map[int]bool)
 	for i, node := range g.Nodes {
 		if node.Line == 0 {
@@ -31,19 +69,29 @@ func affectedCallers(g *graph.Graph, changed source.ShownLines) []Reason {
 			affected[i] = true
 		}
 	}
-	var reasons []Reason
 	for _, edge := range g.Edges {
-		if edge.Kind != "calls" || !affected[edge.To] || edge.CallLine == 0 {
-			continue
+		change := changes[edge]
+		rank := 1
+		if change == "" {
+			if edge.Kind != "calls" || !affected[edge.To] || edge.CallLine == 0 ||
+				changed.Intersects(g.Nodes[edge.From].File, source.LineRange{Start: edge.CallLine, End: edge.CallLine}) {
+				continue
+			}
+			rank = 4
+		} else if edge.Kind == "calls" {
+			rank = 5
 		}
-		if !changed.Intersects(g.Nodes[edge.From].File, source.LineRange{Start: edge.CallLine, End: edge.CallLine}) {
-			reasons = append(reasons, graphEdgeReason(g, edge))
+		node := edge.From
+		if edge.Kind == "contains" {
+			node = edge.To
 		}
+		reason := graphEdgeReason(g, edge)
+		reason.Change = change
+		addCandidate(groups, sha, address(g.Nodes[node]), 0, rank, reason)
 	}
-	return reasons
 }
 
-func edgeChanges(before, after *graph.Graph, changes []source.FileDiff) ([]Reason, []Reason) {
+func edgeChanges(before, after *graph.Graph, changes []source.FileDiff) (map[graph.Edge]string, map[graph.Edge]string) {
 	left, right := unmatchedEdges(before, after, changes)
 	leftGroups, rightGroups := make(map[edgeGroup]bool), make(map[edgeGroup]bool)
 	for _, edge := range left {
@@ -52,24 +100,22 @@ func edgeChanges(before, after *graph.Graph, changes []source.FileDiff) ([]Reaso
 	for _, edge := range right {
 		rightGroups[groupEdge(after, edge)] = true
 	}
-	var oldReasons, newReasons []Reason
+	oldChanges, newChanges := make(map[graph.Edge]string), make(map[graph.Edge]string)
 	for _, edge := range left {
-		reason := graphEdgeReason(before, edge)
-		reason.Change = "removed"
+		change := "removed"
 		if rightGroups[groupEdge(before, edge)] {
-			reason.Change = "touched"
+			change = "touched"
 		}
-		oldReasons = append(oldReasons, reason)
+		oldChanges[edge] = change
 	}
 	for _, edge := range right {
-		reason := graphEdgeReason(after, edge)
-		reason.Change = "added"
+		change := "added"
 		if leftGroups[groupEdge(after, edge)] {
-			reason.Change = "touched"
+			change = "touched"
 		}
-		newReasons = append(newReasons, reason)
+		newChanges[edge] = change
 	}
-	return oldReasons, newReasons
+	return oldChanges, newChanges
 }
 
 func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]graph.Edge, []graph.Edge) {
