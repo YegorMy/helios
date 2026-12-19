@@ -21,6 +21,11 @@ func TestProfileDefaultsAndIdentity(t *testing.T) {
 	if !reflect.DeepEqual(base, explicit) || base.Contract.ID() != explicit.Contract.ID() {
 		t.Fatalf("defaults differ: %#v %#v", base, explicit)
 	}
+	nulls := parse(`{"embedder":{"provider":"local","dimensions":64},"chars_per_token":null,"text_chunk_lines":null,"code":{"maxChunkSize":null,"overlapLines":null,"contextMode":null,"siblingDetail":null,"filterImports":null},"max_tokens":null,"batch_tokens":null,"allow_embedding":null}`)
+	nullCode := parse(`{"embedder":{"provider":"local","dimensions":64},"code":null}`)
+	if !reflect.DeepEqual(base, nulls) || !reflect.DeepEqual(base, nullCode) {
+		t.Fatalf("null defaults differ: %#v %#v", nulls, nullCode)
+	}
 	if base.Contract.Embedder.Protocol != "local-terms-v1" || base.Contract.CodeAlgorithm != "code-chunk-0.1.14" ||
 		base.Contract.TextAlgorithm != "text-line-groups-v1" || base.Contract.TokenAlgorithm != "utf16-v1" {
 		t.Fatalf("algorithm versions: %#v", base.Contract)
@@ -44,8 +49,11 @@ func TestProfileDefaultsAndIdentity(t *testing.T) {
 	if changed.Contract.ID() == id {
 		t.Fatal("dimensions did not change identity")
 	}
-	voyage := parse(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"model-a","deployment_revision":"rev-1","endpoint":"https://example.invalid/v1/embeddings"}}`)
-	otherModel := parse(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"model-b","deployment_revision":"rev-1","endpoint":"https://example.invalid/v1/embeddings"}}`)
+	voyage := parse(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"model-a","deployment_revision":"rev-1","endpoint":"https://example.invalid/"}}`)
+	otherModel := parse(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"model-b","deployment_revision":"rev-1","endpoint":"https://example.invalid/"}}`)
+	if voyage.Contract.Embedder.Endpoint != "https://example.invalid/" {
+		t.Fatalf("endpoint changed: %q", voyage.Contract.Embedder.Endpoint)
+	}
 	if voyage.Contract.Embedder.Protocol != "voyage-embeddings-v1" || voyage.Contract.ID() == otherModel.Contract.ID() {
 		t.Fatal("model did not change identity")
 	}
@@ -58,16 +66,13 @@ func TestProfileErrors(t *testing.T) {
 		`{"embedder":{"provider":"local","dimensions":1,"secret":"x"}}`,
 		`{"embedder":{"provider":"other","dimensions":1}}`,
 		`{"embedder":{"provider":"voyageai","dimensions":1,"model":"m","deployment_revision":"r","endpoint":"http://example.invalid/embed"}}`,
-		`{"embedder":{"provider":"voyageai","dimensions":1,"model":"m","deployment_revision":"r","endpoint":"https://example.invalid/"}}`,
 		`{"embedder":{"provider":"voyageai","dimensions":1,"model":"m","deployment_revision":"r","endpoint":"https://example.invalid/embed#fragment"}}`,
 		`{"embedder":{"provider":"voyageai","dimensions":1,"model":"","deployment_revision":"r","endpoint":"https://example.invalid/embed"}}`,
 		`{"embedder":{"provider":"local","dimensions":1},"code":{"overlapLines":-1}}`,
 		`{"embedder":{"provider":"local","dimensions":1},"code":{"contextMode":"bad"}}`,
 		`{"embedder":{"provider":"local","dimensions":1},"code":{"siblingDetail":"bad"}}`,
-		`{"embedder":{"provider":"local","dimensions":1},"code":{"maxChunkSize":null}}`,
 		`{"embedder":{"provider":"local","dimensions":1},"chars_per_token":0}`,
 		`{"embedder":{"provider":"local","dimensions":1},"batch_tokens":1.5}`,
-		`{"embedder":{"provider":"local","dimensions":1},"allow_embedding":null}`,
 		`{"embedder":{"provider":"local","dimensions":1},"unknown":true}`,
 	} {
 		if _, err := ParseProfile([]byte(input)); err == nil {

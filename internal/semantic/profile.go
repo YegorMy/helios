@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"strings"
 )
@@ -36,14 +35,6 @@ type Profile struct {
 	AllowEmbedding bool
 }
 
-type profileCodeSettings struct {
-	MaxChunkSize  *int    `json:"maxChunkSize"`
-	OverlapLines  *int    `json:"overlapLines"`
-	ContextMode   *string `json:"contextMode"`
-	SiblingDetail *string `json:"siblingDetail"`
-	FilterImports *bool   `json:"filterImports"`
-}
-
 func (c Contract) ID() string {
 	data, _ := json.Marshal(c)
 	sum := sha256.Sum256(data)
@@ -51,10 +42,6 @@ func (c Contract) ID() string {
 }
 
 func ParseProfile(data []byte) (Profile, error) {
-	four, fifty, maxTokens, batchTokens := 4, 50, 500000, 25000
-	maxChunk, overlap := 1500, 10
-	contextMode, siblingDetail := "full", "signatures"
-	filterImports, allowEmbedding := false, false
 	settings := struct {
 		Embedder *struct {
 			Provider           string          `json:"provider"`
@@ -63,35 +50,25 @@ func ParseProfile(data []byte) (Profile, error) {
 			DeploymentRevision json.RawMessage `json:"deployment_revision"`
 			Endpoint           json.RawMessage `json:"endpoint"`
 		} `json:"embedder"`
-		CharsPerToken  *int                 `json:"chars_per_token"`
-		TextChunkLines *int                 `json:"text_chunk_lines"`
-		Code           *profileCodeSettings `json:"code"`
-		MaxTokens      *int                 `json:"max_tokens"`
-		BatchTokens    *int                 `json:"batch_tokens"`
-		AllowEmbedding *bool                `json:"allow_embedding"`
+		CharsPerToken  int              `json:"chars_per_token"`
+		TextChunkLines int              `json:"text_chunk_lines"`
+		Code           CodeChunkOptions `json:"code"`
+		MaxTokens      int              `json:"max_tokens"`
+		BatchTokens    int              `json:"batch_tokens"`
+		AllowEmbedding bool             `json:"allow_embedding"`
 	}{
-		CharsPerToken: &four, TextChunkLines: &fifty,
-		MaxTokens: &maxTokens, BatchTokens: &batchTokens, AllowEmbedding: &allowEmbedding,
+		CharsPerToken: 4, TextChunkLines: 50,
+		Code:      CodeChunkOptions{MaxChunkSize: 1500, OverlapLines: 10, ContextMode: "full", SiblingDetail: "signatures"},
+		MaxTokens: 500000, BatchTokens: 25000,
 	}
-	settings.Code = &profileCodeSettings{&maxChunk, &overlap, &contextMode, &siblingDetail, &filterImports}
 
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		return Profile{}, fmt.Errorf("profile must be an object")
-	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
 		return Profile{}, fmt.Errorf("parse profile: %w", err)
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return Profile{}, fmt.Errorf("profile must contain one JSON value")
-	}
-	if settings.Embedder == nil || settings.Code == nil ||
-		settings.CharsPerToken == nil || settings.TextChunkLines == nil ||
-		settings.MaxTokens == nil || settings.BatchTokens == nil || settings.AllowEmbedding == nil ||
-		settings.Code.MaxChunkSize == nil || settings.Code.OverlapLines == nil ||
-		settings.Code.ContextMode == nil || settings.Code.SiblingDetail == nil || settings.Code.FilterImports == nil {
-		return Profile{}, fmt.Errorf("profile fields must not be null and embedder is required")
+	if settings.Embedder == nil {
+		return Profile{}, fmt.Errorf("embedder is required")
 	}
 	e := settings.Embedder
 	if e.Dimensions <= 0 {
@@ -112,7 +89,7 @@ func ParseProfile(data []byte) (Profile, error) {
 			return Profile{}, fmt.Errorf("voyageai requires model, deployment_revision and endpoint")
 		}
 		u, err := url.Parse(endpoint)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Path == "" || u.Path == "/" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return Profile{}, fmt.Errorf("endpoint must be a final HTTPS embedding address")
 		}
 		embedder.Protocol, embedder.Model = "voyage-embeddings-v1", model
@@ -121,25 +98,23 @@ func ParseProfile(data []byte) (Profile, error) {
 		return Profile{}, fmt.Errorf("unknown embedder provider %q", e.Provider)
 	}
 	code := settings.Code
-	if *settings.CharsPerToken <= 0 || *settings.TextChunkLines <= 0 ||
-		*settings.MaxTokens <= 0 || *settings.BatchTokens <= 0 ||
-		*code.MaxChunkSize <= 0 || *code.OverlapLines < 0 {
+	if settings.CharsPerToken <= 0 || settings.TextChunkLines <= 0 ||
+		settings.MaxTokens <= 0 || settings.BatchTokens <= 0 ||
+		code.MaxChunkSize <= 0 || code.OverlapLines < 0 {
 		return Profile{}, fmt.Errorf("sizes and limits must be positive and overlapLines nonnegative")
 	}
-	if *code.ContextMode != "none" && *code.ContextMode != "minimal" && *code.ContextMode != "full" {
-		return Profile{}, fmt.Errorf("invalid contextMode %q", *code.ContextMode)
+	if code.ContextMode != "none" && code.ContextMode != "minimal" && code.ContextMode != "full" {
+		return Profile{}, fmt.Errorf("invalid contextMode %q", code.ContextMode)
 	}
-	if *code.SiblingDetail != "none" && *code.SiblingDetail != "names" && *code.SiblingDetail != "signatures" {
-		return Profile{}, fmt.Errorf("invalid siblingDetail %q", *code.SiblingDetail)
+	if code.SiblingDetail != "none" && code.SiblingDetail != "names" && code.SiblingDetail != "signatures" {
+		return Profile{}, fmt.Errorf("invalid siblingDetail %q", code.SiblingDetail)
 	}
 	return Profile{
 		Contract: Contract{
-			Embedder: embedder, TokenAlgorithm: "utf16-v1", CharsPerToken: *settings.CharsPerToken,
-			TextAlgorithm: "text-line-groups-v1", TextChunkLines: *settings.TextChunkLines,
-			CodeAlgorithm: "code-chunk-0.1.14",
-			Code: CodeChunkOptions{MaxChunkSize: *code.MaxChunkSize, OverlapLines: *code.OverlapLines,
-				ContextMode: *code.ContextMode, SiblingDetail: *code.SiblingDetail, FilterImports: *code.FilterImports},
+			Embedder: embedder, TokenAlgorithm: "utf16-v1", CharsPerToken: settings.CharsPerToken,
+			TextAlgorithm: "text-line-groups-v1", TextChunkLines: settings.TextChunkLines,
+			CodeAlgorithm: "code-chunk-0.1.14", Code: code,
 		},
-		MaxTokens: *settings.MaxTokens, BatchTokens: *settings.BatchTokens, AllowEmbedding: *settings.AllowEmbedding,
+		MaxTokens: settings.MaxTokens, BatchTokens: settings.BatchTokens, AllowEmbedding: settings.AllowEmbedding,
 	}, nil
 }
