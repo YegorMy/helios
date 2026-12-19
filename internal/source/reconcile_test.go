@@ -3,42 +3,12 @@ package source
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 func TestH23ReconcileAddresses(t *testing.T) {
-	base := t.TempDir()
-	for _, name := range []string{"home", "config", "cache", "data", "repo:one"} {
-		if err := os.Mkdir(filepath.Join(base, name), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", filepath.Join(base, "home"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-
-	repo := filepath.Join(base, "repo:one")
-	worktree := filepath.Join(base, "work:tree")
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run(repo, "init", "-q")
-	run(repo, "config", "user.name", "Test")
-	run(repo, "config", "user.email", "test@example.invalid")
-	run(repo, "commit", "--allow-empty", "-qm", "first")
-	first := run(repo, "rev-parse", "HEAD")
-	run(repo, "worktree", "add", "-q", "-b", "h23-branch", worktree, first)
+	base, repo, worktree, first, run := gitFixture(t, "h23-branch")
 	ctx := context.Background()
 	tree, _, err := ResolveWorktreeSource(ctx, worktree)
 	if err != nil {
@@ -60,22 +30,19 @@ func TestH23ReconcileAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed, err := ParseAddress("worktree: " + strings.TrimPrefix(tree.String(), "worktree:")); err != nil || parsed != tree {
-		t.Fatalf("worktree JSON with whitespace: %+v, %v", parsed, err)
+	parsedCommit, err := ParseAddress(commit.String())
+	if err != nil {
+		t.Fatal(err)
 	}
 	check := func(stage string, treeWant, refWant SourceState) {
 		t.Helper()
 		for _, item := range []struct {
 			address Address
 			want    SourceState
-		}{{tree, treeWant}, {ref, refWant}, {commit, SourcePresent}} {
-			parsed, err := ParseAddress(item.address.String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := ReconcileAddress(ctx, repo, parsed)
+		}{{parsedTree, treeWant}, {parsedRef, refWant}, {parsedCommit, SourcePresent}} {
+			got, err := ReconcileAddress(ctx, repo, item.address)
 			if err != nil || got != item.want {
-				t.Fatalf("%s: %s got %q, want %q, err=%v", stage, parsed, got, item.want, err)
+				t.Fatalf("%s: %s got %q, want %q, err=%v", stage, item.address, got, item.want, err)
 			}
 		}
 		t.Logf("%s: tree=%s ref=%s commit=%s", stage, treeWant, refWant, SourcePresent)

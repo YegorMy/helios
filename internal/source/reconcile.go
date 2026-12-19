@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -40,50 +39,27 @@ func ReconcileAddress(ctx context.Context, repo string, address Address) (Source
 		if err != nil {
 			return "", err
 		}
-		found := false
-		for _, field := range strings.Split(string(out), "\x00") {
-			if field == "worktree "+address.Root {
-				found = true
-				break
+		for _, record := range strings.Split(string(out), "\x00\x00") {
+			fields := strings.Split(record, "\x00")
+			if fields[0] != "worktree "+address.Root {
+				continue
 			}
-		}
-		if !found {
-			return SourceTreeMissing, nil
-		}
-		if _, err := os.Stat(address.Root); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return SourceTreeMissing, nil
+			if _, err := os.Stat(address.Root); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return SourceTreeMissing, nil
+				}
+				return "", err
 			}
-			return "", err
-		}
-		current, _, err := ResolveWorktreeSource(ctx, address.Root)
-		if err != nil {
-			return "", err
-		}
-		projectDir, err := sourceCommonDir(ctx, repo)
-		if err != nil {
-			return "", err
-		}
-		treeDir, err := sourceCommonDir(ctx, address.Root)
-		if err != nil {
-			return "", err
-		}
-		if current.Root != address.Root || projectDir != treeDir {
-			return SourceTreeMissing, nil
-		}
-		if current.Ref != address.Ref {
+			for _, field := range fields[1:] {
+				if address.Ref == "" && field == "detached" ||
+					address.Ref != "" && field == "branch "+address.Ref {
+					return SourcePresent, nil
+				}
+			}
 			return SourceContextChanged, nil
 		}
-		return SourcePresent, nil
+		return SourceTreeMissing, nil
 	default:
 		return "", fmt.Errorf("unknown source address kind %q", address.Kind)
 	}
-}
-
-func sourceCommonDir(ctx context.Context, repo string) (string, error) {
-	out, err := git(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
 }
