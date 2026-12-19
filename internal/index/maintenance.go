@@ -14,14 +14,11 @@ const WatchOwner = "watch"
 
 func ClientOwner(id string) string { return "client:" + id }
 
-type MaintenanceReason string
+type MaintenanceReason = source.SourceState
 
 const (
-	CacheExpired    MaintenanceReason = "cache_expired"
-	RefMissing      MaintenanceReason = "ref_missing"
-	WorktreeMissing MaintenanceReason = "worktree_missing"
-	ContextChanged  MaintenanceReason = "context_changed"
-	UnknownAddress  MaintenanceReason = "unknown_address"
+	CacheExpired   MaintenanceReason = "cache_expired"
+	UnknownAddress MaintenanceReason = "unknown_address"
 )
 
 type MaintenanceCounts struct {
@@ -60,34 +57,9 @@ func PlanMaintenance(ctx context.Context, repo string, c *catalog.Catalog, bound
 		decision := MaintenanceDecision{
 			FamilyID: view.FamilyID, Name: view.Name, RemainingCache: view.CacheAt != nil,
 		}
-		var state source.SourceState
-		known := false
-		if view.Name != "" {
-			address, err := source.ParseAddress(view.Name)
-			if err != nil {
-				decision.Reasons = append(decision.Reasons, UnknownAddress)
-			} else {
-				known = true
-				if address.Kind == source.CommitAddress {
-					state = source.SourcePresent
-				} else if cached, ok := states[view.Name]; ok {
-					state = cached
-				} else {
-					state, err = source.ReconcileAddress(ctx, repo, address)
-					if err != nil {
-						return MaintenancePlan{}, fmt.Errorf("reconcile %q: %w", view.Name, err)
-					}
-					states[view.Name] = state
-				}
-				if state != source.SourcePresent {
-					decision.Reasons = append(decision.Reasons, MaintenanceReason(state))
-				}
-				if view.CacheExpired {
-					decision.Reasons = append(decision.Reasons, CacheExpired)
-				}
-				decision.RemoveCache = view.CacheAt != nil && (view.CacheExpired || state != source.SourcePresent)
-				decision.RemainingCache = view.CacheAt != nil && !decision.RemoveCache
-			}
+		state, known, err := planSource(ctx, repo, states, view, &decision)
+		if err != nil {
+			return MaintenancePlan{}, err
 		}
 		for _, owner := range view.Owners {
 			if known && state != source.SourcePresent && owner == WatchOwner {
@@ -99,7 +71,7 @@ func PlanMaintenance(ctx context.Context, repo string, c *catalog.Catalog, bound
 				decision.UnknownOwners = append(decision.UnknownOwners, owner)
 			}
 		}
-		decision.Removed = view.Name != "" && known && !decision.RemainingCache && len(decision.RemainingOwners) == 0
+		decision.Removed = known && !decision.RemainingCache && len(decision.RemainingOwners) == 0
 		if decision.Removed {
 			decision.ReleasedOccurrences = view.Occurrences
 			plan.Remove.Snapshots++
@@ -111,4 +83,49 @@ func PlanMaintenance(ctx context.Context, repo string, c *catalog.Catalog, bound
 		plan.Views = append(plan.Views, decision)
 	}
 	return plan, nil
+}
+
+func planSource(ctx context.Context, repo string, states map[string]source.SourceState, view catalog.MaintenanceView, decision *MaintenanceDecision) (source.SourceState, bool, error) {
+	if view.Name == "" {
+		return "", false, nil
+	}
+	address, err := source.ParseAddress(view.Name)
+	if err != nil {
+		decision.Reasons = append(decision.Reasons, UnknownAddress)
+		return "", false, nil
+	}
+	state, ok := states[view.Name]
+	if !ok {
+		state, err = source.ReconcileAddress(ctx, repo, address)
+		if err != nil {
+			return "", false, fmt.Errorf("reconcile %q: %w", view.Name, err)
+		}
+		states[view.Name] = state
+	}
+	if state != source.SourcePresent {
+		decision.Reasons = append(decision.Reasons, state)
+	}
+	if view.CacheExpired {
+		decision.Reasons = append(decision.Reasons, CacheExpired)
+	}
+	decision.RemoveCache = view.CacheAt != nil && (view.CacheExpired || state != source.SourcePresent)
+	decision.RemainingCache = view.CacheAt != nil && !decision.RemoveCache
+	return state, true, nil
+}
+
+// ApplyMaintenance removes the retention bases selected by a plan.
+func ApplyMaintenance(ctx context.Context, c *catalog.Catalog, plan MaintenancePlan) error {
+	for _, decision := range plan.Views {
+		if decision.RemoveCache {
+			if err := c.RemoveCache(ctx, decision.FamilyID, decision.Name); err != nil {
+				return fmt.Errorf("remove cache for family %q view %q: %w", decision.FamilyID, decision.Name, err)
+			}
+		}
+		for _, owner := range decision.RemoveOwners {
+			if err := c.RemoveOwner(ctx, decision.FamilyID, decision.Name, owner); err != nil {
+				return fmt.Errorf("remove owner %q for family %q view %q: %w", owner, decision.FamilyID, decision.Name, err)
+			}
+		}
+	}
+	return nil
 }

@@ -99,7 +99,7 @@ func TestH25MaintenancePlan(t *testing.T) {
 			}
 			continue
 		}
-		if decision.Name != name || !reflect.DeepEqual(decision.Reasons, []MaintenanceReason{WorktreeMissing}) || !decision.RemoveCache || decision.RemainingCache {
+		if decision.Name != name || !reflect.DeepEqual(decision.Reasons, []MaintenanceReason{source.SourceTreeMissing}) || !decision.RemoveCache || decision.RemainingCache {
 			t.Fatalf("delta: %+v", decision)
 		}
 		switch decision.FamilyID {
@@ -153,11 +153,50 @@ func TestH25MaintenancePlan(t *testing.T) {
 			if !reflect.DeepEqual(decision.Reasons, []MaintenanceReason{UnknownAddress}) || decision.RemoveCache || len(decision.RemoveOwners) != 0 || decision.Removed || !decision.RemainingCache {
 				t.Fatalf("unknown address: %+v", decision)
 			}
+			if decision.Name == "other-unrecognized" && !reflect.DeepEqual(decision.UnknownOwners, []string{"other"}) {
+				t.Fatalf("unknown address owner: %+v", decision)
+			}
 		}
 		if decision.FamilyID == contracts[1].ID() && decision.Name == name {
 			if !reflect.DeepEqual(decision.RemoveOwners, []string{WatchOwner}) || !reflect.DeepEqual(decision.UnknownOwners, []string{"unrecognized-owner"}) || decision.Removed {
 				t.Fatalf("owners: %+v", decision)
 			}
 		}
+	}
+	if plan.Remove != (MaintenanceCounts{Snapshots: 1, Occurrences: 1}) || plan.Remaining != (MaintenanceCounts{Snapshots: 5, Occurrences: 5}) {
+		t.Fatalf("second plan counts: %+v", plan)
+	}
+	if err := ApplyMaintenance(ctx, c, plan); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := c.Maintenance(ctx, boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type viewKey struct{ family, name string }
+	type retention struct {
+		owners []string
+		cache  *time.Time
+	}
+	expected := map[viewKey]retention{
+		{contracts[0].ID(), ""}:                   {},
+		{contracts[1].ID(), ""}:                   {},
+		{contracts[0].ID(), unknown}:              {owners: []string{watch}, cache: &old},
+		{contracts[0].ID(), "other-unrecognized"}: {owners: []string{"other"}, cache: &old},
+		{contracts[1].ID(), name}:                 {owners: []string{client, "unrecognized-owner"}},
+	}
+	var actual MaintenanceCounts
+	for _, view := range remaining {
+		key := viewKey{view.FamilyID, view.Name}
+		want, ok := expected[key]
+		if !ok || !reflect.DeepEqual(view.Owners, want.owners) || !reflect.DeepEqual(view.CacheAt, want.cache) || view.Occurrences != 1 {
+			t.Fatalf("unexpected remaining view: %+v", view)
+		}
+		delete(expected, key)
+		actual.Snapshots++
+		actual.Occurrences += view.Occurrences
+	}
+	if len(expected) != 0 || actual != plan.Remaining {
+		t.Fatalf("remaining: counts=%+v missing=%+v, planned=%+v", actual, expected, plan.Remaining)
 	}
 }
