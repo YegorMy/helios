@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,12 @@ import (
 )
 
 func TestWatch(t *testing.T) {
+	if root := os.Getenv("HELIOS_WATCH_CLOSED_STDOUT_TEST"); root != "" {
+		repo := filepath.Join(root, "repo")
+		os.Args = []string{"helios", "watch", "--repo", repo, "--cbm", filepath.Join(root, "missing-cbm"), "--worktree", repo}
+		main()
+		return
+	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +93,46 @@ func TestWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("ClosedStdout", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWatch$")
+		cmd.Env = append(os.Environ(), "HELIOS_WATCH_CLOSED_STDOUT_TEST="+root)
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = writer, &stderr
+		err = cmd.Run()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+			t.Fatalf("exit=%v stderr=%q", err, stderr.String())
+		}
+		t.Logf("exit code=%d stderr=%q", exit.ExitCode(), stderr.String())
+		db, err := catalog.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		views, err := db.Maintenance(ctx, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := (source.Address{Kind: source.WorktreeAddress, Root: repo, Ref: "refs/heads/base"}).String()
+		for _, view := range views {
+			if view.Name == name {
+				if len(view.Owners) != 0 || view.CacheAt == nil {
+					t.Fatalf("view not cached without owner: %+v", view)
+				}
+				t.Logf("view cached, owners=%v", view.Owners)
+				return
+			}
+		}
+		t.Fatalf("missing view %s: %+v", name, views)
+	})
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	reader, writer := io.Pipe()
