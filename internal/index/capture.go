@@ -153,8 +153,8 @@ func (s Store) ReadSemanticWorktreeState(ctx context.Context, c *catalog.Catalog
 }
 
 func captureChanges(ctx context.Context, c *catalog.Catalog, view catalog.View, previousName, policy string, receive func(string, []byte) error, read func(func(source.Change) error) error) (catalog.Delta, error) {
-	if policy != view.PolicyDigest {
-		return catalog.Delta{}, fmt.Errorf("selection policy differs from previous view")
+	if err := checkSelectionPolicy(policy, view); err != nil {
+		return catalog.Delta{}, err
 	}
 	raw, err := hex.DecodeString(view.ContentDigest)
 	if err != nil || len(raw) != sha256.Size {
@@ -192,4 +192,11 @@ func captureChanges(ctx context.Context, c *catalog.Catalog, view catalog.View, 
 	}
 	delta.ContentDigest = hex.EncodeToString(sum[:])
 	return delta, nil
+}
+
+func checkSelectionPolicy(policy string, view catalog.View) error {
+	if policy != view.PolicyDigest {
+		return fmt.Errorf("selection policy differs from previous view")
+	}
+	return nil
 }
