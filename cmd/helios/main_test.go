@@ -16,7 +16,7 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	const want = "Usage:\n  helios config-path --repo DIR\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
+	const want = "Usage:\n  helios config-path --repo DIR\n  helios cleanup --repo DIR [--execute]\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\nCleanup prints a plan. Only --execute applies it.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
 	for _, args := range [][]string{{"--help"}, {"research", "--help"}} {
 		var out bytes.Buffer
 		if err := run(context.Background(), args, strings.NewReader(""), &out); err != nil || out.String() != want {

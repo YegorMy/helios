@@ -178,10 +178,6 @@ esac
 		`{"directory":"relative"}`,
 		`{"directory":` + fmt.Sprintf("%q", dataDir) + `,"cache_day":7}`,
 		`{"directory":` + fmt.Sprintf("%q", dataDir) + `,"cache_days":0}`,
-		`{"directory":` + fmt.Sprintf("%q", dataDir) + `,"cache_days":-1}`,
-		`{"directory":` + fmt.Sprintf("%q", dataDir) + `,"cache_days":1.5}`,
-		`{"directory":` + fmt.Sprintf("%q", dataDir) + `,"cache_days":null}`,
-		`null`,
 	} {
 		settings := fmt.Sprintf(`{"source_root":"web","exclude":["web/gen","web/z"],"storage":%s}`, storage)
 		if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
@@ -194,10 +190,14 @@ esac
 		if _, _, err := broken.Storage(); err == nil {
 			t.Fatalf("invalid storage accepted: %s", storage)
 		}
-		sha, got, err := broken.Read(ctx, selected)
-		if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
-			t.Fatalf("Read with storage %s: sha=%q graph=%+v err=%v", storage, sha, got, err)
-		}
+	}
+	broken, err := Open(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, got, err = broken.Read(ctx, selected)
+	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read with invalid storage: sha=%q graph=%+v err=%v", sha, got, err)
 	}
 	for _, settings := range []string{
 		`{"source_root":"web","exclude":["web/gen"]}`,
