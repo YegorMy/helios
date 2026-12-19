@@ -3,7 +3,6 @@ package research
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/YegorMy/helios/internal/graph"
+	"github.com/YegorMy/helios/internal/index"
 )
 
 const revision = "0123456789abcdef0123456789abcdef01234567"
@@ -41,19 +41,9 @@ func fixture() *graph.Graph {
 	}
 }
 
-func reader(g *graph.Graph) func(context.Context, string) (string, *graph.Graph, error) {
-	return func(_ context.Context, _ string) (string, *graph.Graph, error) {
-		return revision, g, nil
-	}
-}
-
 func search(t *testing.T, q Query) Result {
 	t.Helper()
-	r, err := Search(context.Background(), q, reader(fixture()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return Result{Hits: firstScreen(graphCandidates(q, revision, fixture()))}
 }
 
 func TestSearchDefinitionsAndCalls(t *testing.T) {
@@ -109,10 +99,7 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
-			result, err := Search(context.Background(), Query{Question: tc.question}, reader(g))
-			if err != nil {
-				t.Fatal(err)
-			}
+			result := Result{Hits: firstScreen(graphCandidates(Query{Question: tc.question}, revision, g))}
 			var got []End
 			for _, hit := range result.Hits {
 				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
@@ -123,9 +110,6 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		})
 	}
 	r = search(t, Query{Question: "Где определена Price?", Local: true})
-	if r.Graph != (Coverage{Status: "exact", Revision: revision}) || r.Semantic.Reason != "local" {
-		t.Fatal(r)
-	}
 	if len(r.Hits) < 3 || r.Hits[0].Symbol != "Price" || r.Hits[1].Symbol != "Price" || r.Hits[2].Symbol != "PriceExtra" {
 		t.Fatalf("exact names should precede partial matches: %+v", r.Hits)
 	}
@@ -194,44 +178,19 @@ func TestFileRelations(t *testing.T) {
 
 func TestCoverageAndValidation(t *testing.T) {
 	ctx := context.Background()
-	calls := 0
-	read := func(_ context.Context, requested string) (string, *graph.Graph, error) {
-		calls++
-		if requested != "HEAD" {
-			t.Fatalf("revision passed to reader: %q", requested)
-		}
-		return revision, nil, nil
-	}
-	for _, q := range []Query{
-		{}, {Question: "x", Relation: "calls"}, {Question: "x", Direction: "incoming"},
-		{Question: "x", Relation: "nope", Direction: "incoming"},
-		{Question: "x", Relation: "calls", Direction: "sideways"},
+	for _, tc := range []struct {
+		q    Query
+		want string
+	}{
+		{Query{}, "question, path or symbol is required"},
+		{Query{Question: "x", Relation: "calls"}, "relation and direction must be provided together"},
+		{Query{Question: "x", Direction: "incoming"}, "relation and direction must be provided together"},
+		{Query{Question: "x", Relation: "nope", Direction: "incoming"}, `unknown relation "nope"`},
+		{Query{Question: "x", Relation: "calls", Direction: "sideways"}, `unknown direction "sideways"`},
 	} {
-		if _, err := Search(ctx, q, read); err == nil {
-			t.Fatalf("accepted invalid query %+v", q)
+		if _, err := Search(ctx, tc.q, index.Store{Repo: t.TempDir()}); err == nil || err.Error() != tc.want {
+			t.Fatalf("invalid query %+v: %v", tc.q, err)
 		}
-	}
-	if calls != 0 {
-		t.Fatal("invalid query read graph")
-	}
-	r, err := Search(ctx, Query{Question: "x", Revision: "HEAD"}, read)
-	if err != nil || r.Graph != (Coverage{Status: "unavailable", Revision: revision, Reason: "not_indexed"}) || r.Semantic.Reason != "not_configured" || r.Hits == nil || len(r.Hits) != 0 {
-		t.Fatalf("%+v %v", r, err)
-	}
-	r, err = Search(ctx, Query{Symbols: []string{"missing"}}, reader(fixture()))
-	if err != nil || r.Graph.Status != "exact" || r.Graph.Revision != revision || r.Hits == nil || len(r.Hits) != 0 {
-		t.Fatalf("%+v %v", r, err)
-	}
-	data, _ := json.Marshal(r)
-	if !strings.Contains(string(data), `"hits":[]`) {
-		t.Fatal(string(data))
-	}
-	sentinel := errors.New("read failed")
-	_, err = Search(ctx, Query{Question: "x"}, func(context.Context, string) (string, *graph.Graph, error) {
-		return "", nil, sentinel
-	})
-	if !errors.Is(err, sentinel) {
-		t.Fatal(err)
 	}
 }
 
@@ -240,16 +199,16 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})
 	}
-	r, err := Search(context.Background(), Query{Symbols: []string{"Price"}}, reader(g))
-	if err != nil || len(r.Hits) != 6 || r.Hits[0].Path != "путь/00.go" || r.Hits[5].Path != "путь/05.go" {
-		t.Fatalf("%+v %v", r.Hits, err)
+	hits := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	if len(hits) != 6 || hits[0].Path != "путь/00.go" || hits[5].Path != "путь/05.go" {
+		t.Fatalf("%+v", hits)
 	}
 	for i, j := 0, len(g.Nodes)-1; i < j; i, j = i+1, j-1 {
 		g.Nodes[i], g.Nodes[j] = g.Nodes[j], g.Nodes[i]
 	}
-	again, err := Search(context.Background(), Query{Symbols: []string{"Price"}}, reader(g))
-	if err != nil || !reflect.DeepEqual(r, again) {
-		t.Fatalf("order changed: %+v, %v", again, err)
+	again := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	if !reflect.DeepEqual(hits, again) {
+		t.Fatalf("order changed: %+v", again)
 	}
 
 	long := strings.Repeat("я", 700)
@@ -260,9 +219,9 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 1, To: 0, Kind: "calls", CallLine: i + 3})
 	}
-	r, err = Search(context.Background(), Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, reader(g))
-	data, _ := json.Marshal(r.Hits)
-	if err != nil || len(r.Hits) != 1 || len(r.Hits[0].Reasons) == 0 || len(r.Hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
-		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d, error %v", len(r.Hits), r.Hits, utf8.RuneCount(data), len(data), err)
+	hits = firstScreen(graphCandidates(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g))
+	data, _ := json.Marshal(hits)
+	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
+		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))
 	}
 }

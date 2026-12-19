@@ -172,7 +172,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}{build.Version, build.Found, build.New, build.EstimatedTokens})
 	}
 	search := func(ctx context.Context, query research.Query) (research.Result, error) {
-		return research.Search(ctx, query, store.Read)
+		return research.Search(ctx, query, store)
 	}
 	if command == "mcp" {
 		return mcpserver.New(search).Run(ctx, &mcp.StdioTransport{})

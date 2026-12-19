@@ -86,8 +86,8 @@ esac
 		len(first.Group.Publications) != 0 || len(first.Group.Errors) != 0 || first.Group.Maintenance == nil {
 		t.Fatalf("unprepared: %+v", first)
 	}
-	if sha, graph, err := store.Read(ctx, a); err != nil || sha != a || graph == nil || len(graph.Nodes) == 0 {
-		t.Fatalf("graph A: sha=%s graph=%+v err=%v", sha, graph, err)
+	if graph, err := store.ReadGraph(a); err != nil || graph == nil || len(graph.Nodes) == 0 {
+		t.Fatalf("graph A: sha=%s graph=%+v err=%v", a, graph, err)
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil {

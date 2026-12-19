@@ -139,7 +139,8 @@ esac
 		return result
 	}
 	unavailable := query(`{"symbols":["Run"],"local":true}`)
-	if unavailable.Graph.Status != "unavailable" || unavailable.Graph.Reason != "not_indexed" || unavailable.Graph.Revision != head {
+	if unavailable.Graph.Status != "unavailable" || unavailable.Graph.Reason != "not_indexed" || unavailable.Graph.Revision != head ||
+		unavailable.Semantic.Reason != "local" || unavailable.Hits == nil || len(unavailable.Hits) != 0 {
 		t.Fatalf("unindexed: %+v", unavailable)
 	}
 	cache, err := os.UserCacheDir()
@@ -164,15 +165,41 @@ esac
 		t.Fatalf("indexed search: %+v", result)
 	}
 	missing := query(`{"symbols":["Missing"],"revision":"` + first + `"}`)
-	if missing.Graph.Status != "exact" || len(missing.Hits) != 0 {
+	if missing.Graph.Status != "exact" || missing.Graph.Revision != first || missing.Hits == nil || len(missing.Hits) != 0 {
 		t.Fatalf("no matches: %+v", missing)
 	}
+	files, err := os.ReadDir(filepath.Join(cache, "helios"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("graph cache files=%v err=%v", files, err)
+	}
+	firstGraph := filepath.Join(cache, "helios", files[0].Name())
 	out, err = invoke([]string{"index", "--repo", repo, "--cbm", "fake-cbm"}, "")
 	if err != nil {
 		t.Fatalf("index HEAD: %v", err)
 	}
 	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
 		t.Fatalf("index HEAD JSON %q: %v", out, err)
+	}
+	if err := os.WriteFile(firstGraph, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = invoke([]string{"research", "--repo", repo}, `{"symbols":["Run"],"revision":"`+first+`"}`)
+	if err != nil {
+		t.Fatalf("research damaged graph: %v", err)
+	}
+	var damaged research.Result
+	if err := json.Unmarshal([]byte(out), &damaged); err != nil {
+		t.Fatalf("damaged graph JSON %q: %v", out, err)
+	}
+	if damaged.Graph.Status != "unavailable" || damaged.Graph.Revision != first ||
+		!strings.Contains(damaged.Graph.Reason, "parse graph snapshot") ||
+		damaged.Semantic.Status != "unavailable" || damaged.Semantic.Reason != "not_configured" ||
+		damaged.Hits == nil || len(damaged.Hits) != 0 || !strings.Contains(out, `"hits":[]`) {
+		t.Fatalf("damaged graph: %s", out)
+	}
+	out, err = invoke([]string{"research", "--repo", repo}, `{"symbols":["Run"],"revision":"no-such-revision"}`)
+	if err == nil || out != "" {
+		t.Fatalf("unknown revision: output=%q error=%v", out, err)
 	}
 	for _, input := range []string{"", "{", "{} {}", `{"symbols":["Run"]} trailing`, `{}`, `{"symbols":["Run"],"revison":"HEAD"}`} {
 		out, err := invoke([]string{"research", "--repo", repo}, input)

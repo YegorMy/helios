@@ -215,24 +215,20 @@ func (s Store) Build(ctx context.Context, revision, cbm string) (string, error) 
 	return sha, nil
 }
 
-func (s Store) Read(ctx context.Context, revision string) (string, *graph.Graph, error) {
-	sha, err := source.ResolveCommit(ctx, s.Repo, revision)
-	if err != nil {
-		return "", nil, err
-	}
+func (s Store) ReadGraph(sha string) (*graph.Graph, error) {
 	path := s.path(sha)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return sha, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return nil, fmt.Errorf("read graph snapshot: %w", err)
 	}
 	var g graph.Graph
 	if err := json.Unmarshal(data, &g); err != nil {
-		return "", nil, fmt.Errorf("read graph snapshot: %w", err)
+		return nil, fmt.Errorf("parse graph snapshot: %w", err)
 	}
-	return sha, &g, nil
+	return &g, nil
 }
 
 func (s Store) path(sha string) string {

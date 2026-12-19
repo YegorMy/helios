@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/YegorMy/helios/internal/graph"
+	"github.com/YegorMy/helios/internal/source"
 )
 
 func TestStoreLinkedWorktrees(t *testing.T) {
@@ -143,7 +144,7 @@ esac
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Fatalf("storage directory created or inaccessible: %v", err)
 	}
-	sha, got, err := reader.Read(ctx, selected)
+	got, err := reader.ReadGraph(selected)
 	want := &graph.Graph{
 		Nodes: []graph.Node{
 			{File: "web/app.go", Type: "file"},
@@ -151,8 +152,8 @@ esac
 		},
 		Edges: []graph.Edge{{From: 0, To: 1, Kind: "contains"}},
 	}
-	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read selected: sha=%q graph=%+v err=%v", sha, got, err)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read selected: graph=%+v err=%v", got, err)
 	}
 	if err := os.WriteFile(config, []byte(fmt.Sprintf(`{"source_root":"web","exclude":["web/gen","web/z"],"semantic":{"embedder":{"provider":"local","dimensions":0}},"storage":{"directory":%q}}`, dataDir)), 0600); err != nil {
 		t.Fatal(err)
@@ -170,9 +171,9 @@ esac
 	if _, err := reader.SemanticProfile(); err != nil {
 		t.Fatalf("profile was reread: %v", err)
 	}
-	sha, got, err = invalid.Read(ctx, selected)
-	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read with invalid profile: sha=%q graph=%+v err=%v", sha, got, err)
+	got, err = invalid.ReadGraph(selected)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read with invalid profile: graph=%+v err=%v", got, err)
 	}
 	for _, storage := range []string{
 		`{"directory":"relative"}`,
@@ -195,9 +196,9 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, got, err = broken.Read(ctx, selected)
-	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read with invalid storage: sha=%q graph=%+v err=%v", sha, got, err)
+	got, err = broken.ReadGraph(selected)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Read with invalid storage: graph=%+v err=%v", got, err)
 	}
 	for _, settings := range []string{
 		`{"source_root":"web","exclude":["web/gen"]}`,
@@ -210,29 +211,33 @@ esac
 		if err != nil {
 			t.Fatal(err)
 		}
-		sha, got, err := different.Read(ctx, selected)
-		if err != nil || sha != selected || got != nil {
-			t.Fatalf("different selection %s: sha=%q graph=%+v err=%v", settings, sha, got, err)
+		got, err := different.ReadGraph(selected)
+		if err != nil || got != nil {
+			t.Fatalf("different selection %s: graph=%+v err=%v", settings, got, err)
 		}
 	}
-	sha, got, err = reader.Read(ctx, "")
-	if err != nil || sha != head || got != nil {
-		t.Fatalf("Read HEAD: sha=%q graph=%+v err=%v", sha, got, err)
+	sha, err = source.ResolveCommit(ctx, reader.Repo, "")
+	if err != nil || sha != head {
+		t.Fatalf("resolve HEAD: sha=%q err=%v", sha, err)
+	}
+	got, err = reader.ReadGraph(sha)
+	if err != nil || got != nil {
+		t.Fatalf("Read HEAD: graph=%+v err=%v", got, err)
 	}
 	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sha, got, err = reader.Read(ctx, selected)
-	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
-		t.Fatalf("open project settings changed: sha=%q graph=%+v err=%v", sha, got, err)
+	got, err = reader.ReadGraph(selected)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("open project settings changed: graph=%+v err=%v", got, err)
 	}
 	otherRoot, err := Open(ctx, second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, got, err = otherRoot.Read(ctx, selected)
-	if err != nil || sha != selected || got != nil {
-		t.Fatalf("Read different root: sha=%q graph=%+v err=%v", sha, got, err)
+	got, err = otherRoot.ReadGraph(selected)
+	if err != nil || got != nil {
+		t.Fatalf("Read different root: graph=%+v err=%v", got, err)
 	}
 }
 

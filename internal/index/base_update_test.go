@@ -106,11 +106,9 @@ esac
 	if err != nil || string(indexed) != "first line\nnew second" {
 		t.Fatalf("CBM input=%q err=%v", indexed, err)
 	}
-	reader := store
-	reader.Repo = repo
-	sha, graph, err := reader.Read(ctx, b)
-	if err != nil || sha != b || graph == nil || len(graph.Nodes) == 0 {
-		t.Fatalf("graph SHA=%s graph=%+v err=%v", sha, graph, err)
+	graph, err := store.ReadGraph(b)
+	if err != nil || graph == nil || len(graph.Nodes) == 0 {
+		t.Fatalf("graph SHA=%s graph=%+v err=%v", b, graph, err)
 	}
 	viewAfter, err := db.View(ctx, profile.Contract, "")
 	if err != nil || !reflect.DeepEqual(viewAfter, view) {
