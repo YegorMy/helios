@@ -162,25 +162,20 @@ func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]s
 			break
 		}
 		entry = entry[:len(entry)-1]
-		meta, name, ok := bytes.Cut(entry, []byte{'\t'})
-		if !ok {
-			treeErr = fmt.Errorf("invalid git tree entry")
+		fields, p, err := parseTreeEntry(entry)
+		if err != nil {
+			treeErr = err
 			break
 		}
-		fields := strings.Fields(string(meta))
-		p := string(name)
 		if rel != "." && strings.HasPrefix(p, prefix) {
 			foundDir = true
 		}
-		if len(fields) != 4 || (fields[0] != "100644" && fields[0] != "100755") {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[3], 10, 64)
+		selected, err := selectedTreeEntry(fields, p, selection)
 		if err != nil {
-			treeErr = fmt.Errorf("invalid git tree size: %w", err)
+			treeErr = err
 			break
 		}
-		if size > selection.MaxFileBytes || !selection.includes(p) {
+		if !selected {
 			continue
 		}
 		ids = append(ids, fields[2])
@@ -198,6 +193,29 @@ func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]s
 		return nil, nil, fmt.Errorf("source root %q is not a directory in revision %s", rel, sha)
 	}
 	return ids, paths, nil
+}
+
+func parseTreeEntry(entry []byte) ([]string, string, error) {
+	meta, name, ok := bytes.Cut(entry, []byte{'\t'})
+	if !ok {
+		return nil, "", fmt.Errorf("invalid git tree entry")
+	}
+	fields := strings.Fields(string(meta))
+	if len(fields) != 4 {
+		return nil, "", fmt.Errorf("invalid git tree entry")
+	}
+	return fields, string(name), nil
+}
+
+func selectedTreeEntry(fields []string, path string, selection Selection) (bool, error) {
+	if fields[0] != "100644" && fields[0] != "100755" || !selection.includes(path) {
+		return false, nil
+	}
+	size, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("invalid git tree size: %w", err)
+	}
+	return size <= selection.MaxFileBytes, nil
 }
 
 // ResolveCommit resolves a revision in the selected checkout.
