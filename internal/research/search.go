@@ -96,7 +96,11 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 			}
 			excludeShownAddresses(right, q.Shown)
 		}
-		result.Hits = firstScreen(left, right, q.Worktree)
+		var words []questionWord
+		if strings.TrimSpace(q.Question) != "" {
+			words = questionWords(q.Question, before, g)
+		}
+		result.Hits = firstScreen(left, right, q.Worktree, words)
 		return result, nil
 	}
 	groups := make(map[End]*candidate)
@@ -114,7 +118,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		return Result{}, err
 	}
 	excludeShownAddresses(groups, q.Shown)
-	result.Hits = firstScreen(nil, groups, q.Worktree)
+	result.Hits = firstScreen(nil, groups, q.Worktree, nil)
 	return result, nil
 }
 
@@ -318,10 +322,14 @@ type questionWord struct {
 	short string
 }
 
-func questionWords(question string, g *graph.Graph) []questionWord {
+func questionWords(question string, graphs ...*graph.Graph) []questionWord {
 	files := make(map[string]bool)
-	for _, n := range g.Nodes {
-		files[strings.ToLower(path.Base(n.File))] = true
+	for _, g := range graphs {
+		if g != nil {
+			for _, n := range g.Nodes {
+				files[strings.ToLower(path.Base(n.File))] = true
+			}
+		}
 	}
 	parts := strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
@@ -356,7 +364,7 @@ type candidate struct {
 	reasons []Reason
 }
 
-func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
+func firstScreen(before, after map[End]*candidate, worktree bool, words []questionWord) []Hit {
 	type sidedCandidate struct {
 		*candidate
 		before bool
@@ -452,19 +460,30 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
 		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
 	} else {
+		matchesCall := func(r Reason) bool {
+			return r.From != nil && exactName(r.From.Symbol, words) ||
+				r.To != nil && exactName(r.To.Symbol, words)
+		}
 		var calls [2]bool
 		for i, side := range []bool{true, false} {
 			calls[i] = reserve(func(c sidedCandidate, r Reason) bool {
+				return c.before == side && changedCall(r) && matchesCall(r)
+			}) || reserve(func(c sidedCandidate, r Reason) bool {
 				return c.before == side && changedCall(r)
 			})
 		}
 		for i, side := range []bool{true, false} {
 			if !calls[i] {
-				reserve(func(c sidedCandidate, r Reason) bool {
+				_ = reserve(func(c sidedCandidate, r Reason) bool {
+					return c.before == side && r.Kind == "calls" && matchesCall(r)
+				}) || reserve(func(c sidedCandidate, r Reason) bool {
 					return c.before == side && r.Kind == "calls"
 				})
 			}
 		}
+		reserve(func(c sidedCandidate, r Reason) bool {
+			return !c.before && r.Source == "patch" && r.Kind == "name" && exactName(c.hit.Symbol, words)
+		})
 		onlyGit := true
 		for _, c := range candidates {
 			for _, r := range c.reasons {
