@@ -22,6 +22,7 @@ type Store struct {
 	source.Selection
 	Repo, Dir string
 	common    string
+	baseRef   *string
 	semantic  json.RawMessage
 	storage   json.RawMessage
 }
@@ -58,6 +59,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	}
 	var config struct {
 		SourceRoot   *string         `json:"source_root"`
+		BaseRef      *string         `json:"base_ref"`
 		Exclude      []string        `json:"exclude"`
 		MaxFileBytes json.RawMessage `json:"max_file_bytes"`
 		Semantic     json.RawMessage `json:"semantic"`
@@ -101,7 +103,33 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("cache directory: %w", err)
 	}
-	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, semantic: config.Semantic, storage: config.Storage}, nil
+	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, baseRef: config.BaseRef, semantic: config.Semantic, storage: config.Storage}, nil
+}
+
+func (s Store) ResolveBase(ctx context.Context) (string, error) {
+	if s.baseRef == nil {
+		return "", nil
+	}
+	_, sha, err := source.ResolveRefSource(ctx, s.common, *s.baseRef)
+	return sha, err
+}
+
+func (s Store) BuildBase(ctx context.Context, sha, cbm string) (bool, error) {
+	_, sha, err := source.ResolveCommitSource(ctx, s.common, sha)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(s.path(sha))
+	if err == nil {
+		return false, nil
+	}
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+	base := s
+	base.Repo = s.common
+	_, err = base.Build(ctx, sha, cbm)
+	return err == nil, err
 }
 
 func (s Store) SemanticProfile() (*semantic.Profile, error) {
