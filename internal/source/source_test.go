@@ -39,6 +39,13 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	write("web/.secret", "secret")
 	write("web/node_modules/pkg", "module")
 	write("web/second file.go", "second blob")
+	write("web/gen/skip.go", "excluded")
+	write("web/schema-old.ts", "excluded")
+	write("web/generator.go", strings.Repeat("x", 8200))
+	write("web/oversize.go", strings.Repeat("x", 8201))
+	write("web/binary.dat", strings.Repeat("b", 100)+"\x00"+strings.Repeat("b", 8099))
+	write("web/c-after.go", "after binary")
+	write("web/late-nul.go", strings.Repeat("a", 8192)+"\x00")
 	write(".private/ordinary.go", "private")
 	write("filtered/.hidden", "hidden")
 	if err := os.Symlink("app.go", filepath.Join(repo, "web/link")); err != nil {
@@ -58,7 +65,11 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	write("missing/new.go", "new directory")
 	run("add", ".")
 	run("commit", "-qm", "second")
-	err := WithCommit(context.Background(), repo, selected, "web", func(root, prefix, sha string) error {
+	selection, err := Select("web", []string{"web/gen", "web/schema-old.ts"}, 8200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
 		if sha != selected || prefix != "web/" {
 			t.Fatalf("sha=%s prefix=%q", sha, prefix)
 		}
@@ -82,13 +93,28 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root, "link")); !os.IsNotExist(err) {
 			t.Fatal("symlink materialized")
 		}
+		for _, name := range []string{"gen", "schema-old.ts", "oversize.go", "binary.dat"} {
+			if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+				t.Fatalf("%s materialized: %v", name, err)
+			}
+		}
+		for name, want := range map[string]string{"generator.go": strings.Repeat("x", 8200), "c-after.go": "after binary", "late-nul.go": strings.Repeat("a", 8192) + "\x00"} {
+			got, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil || string(got) != want {
+				t.Fatalf("%s content mismatch: len=%d err=%v", name, len(got), err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, sourceRoot := range []string{"filtered", "links"} {
-		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(root, prefix, sha string) error {
+		selection, err := Select(sourceRoot, nil, DefaultMaxFileBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
 			entries, err := os.ReadDir(root)
 			if err != nil || len(entries) != 0 || prefix != sourceRoot+"/" || sha != selected {
 				t.Fatalf("root=%q entries=%v prefix=%q sha=%q err=%v", sourceRoot, entries, prefix, sha, err)
@@ -101,13 +127,32 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	}
 	for _, sourceRoot := range []string{"missing", "web/app.go", "web/link"} {
 		called := false
-		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(string, string, string) error {
+		selection, err := Select(sourceRoot, nil, DefaultMaxFileBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = WithCommit(context.Background(), repo, selected, selection, func(string, string, string) error {
 			called = true
 			return nil
 		})
 		if err == nil || called {
 			t.Fatalf("sourceRoot=%q err=%v callback=%v", sourceRoot, err, called)
 		}
+	}
+}
+
+func TestSelectPolicy(t *testing.T) {
+	selection, err := Select("web/.", []string{"web/z", "web/a/.", "web/z"}, 42)
+	if err != nil || selection.SourceRoot != "web" || strings.Join(selection.Exclude, ",") != "web/a,web/z" || selection.MaxFileBytes != 42 {
+		t.Fatalf("selection=%+v err=%v", selection, err)
+	}
+	for _, exclude := range [][]string{{""}, {"../outside"}, {"/absolute"}, {"."}, {"web"}, {"web/.."}} {
+		if _, err := Select("web/app", exclude, 1); err == nil {
+			t.Errorf("accepted exclude %q", exclude)
+		}
+	}
+	if _, err := Select("web", nil, 0); err == nil {
+		t.Error("accepted zero limit")
 	}
 }
 
@@ -141,7 +186,11 @@ func TestWithCommitEmptyRoot(t *testing.T) {
 		}
 	}
 	called := false
-	err := WithCommit(context.Background(), repo, "", ".", func(root, prefix, sha string) error {
+	selection, err := Select(".", nil, DefaultMaxFileBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = WithCommit(context.Background(), repo, "", selection, func(root, prefix, sha string) error {
 		called = true
 		entries, err := os.ReadDir(root)
 		if err != nil || len(entries) != 0 || prefix != "" || sha == "" {
