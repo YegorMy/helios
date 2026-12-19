@@ -22,6 +22,9 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if q.Ref != "" && q.Revision != "" {
 		return Result{}, fmt.Errorf("ref and revision cannot be combined")
 	}
+	if q.Worktree && (q.Ref != "" || q.Revision != "") {
+		return Result{}, fmt.Errorf("worktree cannot be combined with ref or revision")
+	}
 	if (q.Relation == "") != (q.Direction == "") {
 		return Result{}, fmt.Errorf("relation and direction must be provided together")
 	}
@@ -36,21 +39,25 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		}
 	}
 
-	var address source.Address
-	var sha string
+	var target searchTarget
 	var err error
-	if q.Ref != "" {
-		address, sha, err = source.ResolveRefSource(ctx, store.Repo, q.Ref)
+	if q.Worktree {
+		var tree source.Worktree
+		tree, err = source.ScanWorktree(ctx, store.Repo, store.Selection)
+		target.tree = &tree
+		target.address, target.sha = tree.Address, tree.Head
+	} else if q.Ref != "" {
+		target.address, target.sha, err = source.ResolveRefSource(ctx, store.Repo, q.Ref)
 	} else {
-		sha, err = source.ResolveCommit(ctx, store.Repo, q.Revision)
-		address = source.Address{Kind: source.CommitAddress, Commit: sha}
+		target.sha, err = source.ResolveCommit(ctx, store.Repo, q.Revision)
+		target.address = source.Address{Kind: source.CommitAddress, Commit: target.sha}
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	g, graphErr := store.ReadGraph(sha)
+	g, graphErr := store.ReadGraph(target.sha)
 	result := Result{
-		Graph: Coverage{Status: "exact", Revision: sha},
+		Graph: Coverage{Status: "exact", Revision: target.sha},
 		Hits:  []Hit{},
 	}
 	groups := make(map[End]*candidate)
@@ -62,9 +69,14 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = "not_indexed"
 	} else {
-		groups, semanticQuestion = graphCandidates(q, sha, g)
+		if target.tree != nil && len(target.tree.Paths) > 0 {
+			g.ExcludePaths(target.tree.Paths)
+			result.Graph.Status = "stale"
+			result.Graph.Reason = "worktree_changes"
+		}
+		groups, semanticQuestion = graphCandidates(q, target.sha, g)
 	}
-	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, address, sha, groups, g)
+	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g)
 	if err != nil {
 		return Result{}, err
 	}
@@ -73,6 +85,11 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 			if end.Line > 0 && q.Shown.Intersects(end.Path, source.LineRange{Start: end.Line, End: end.Line}) {
 				delete(groups, end)
 			}
+		}
+	}
+	if q.Worktree {
+		for _, c := range groups {
+			c.hit.Worktree = true
 		}
 	}
 	result.Hits = firstScreen(groups)

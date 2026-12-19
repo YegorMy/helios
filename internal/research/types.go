@@ -6,6 +6,7 @@ type Query struct {
 	Question  string            `json:"question,omitempty"`
 	Revision  string            `json:"revision,omitempty"`
 	Ref       string            `json:"ref,omitempty"`
+	Worktree  bool              `json:"worktree,omitempty"`
 	Paths     []string          `json:"paths,omitempty"`
 	Symbols   []string          `json:"symbols,omitempty"`
 	Relation  string            `json:"relation,omitempty"`
@@ -21,9 +22,11 @@ type Result struct {
 }
 
 type Coverage struct {
-	Status   string `json:"status"`
-	Revision string `json:"revision,omitempty"`
-	Reason   string `json:"reason,omitempty"`
+	Status        string `json:"status"`
+	Revision      string `json:"revision,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	IndexedDigest string `json:"indexed_digest,omitempty"`
+	CurrentDigest string `json:"current_digest,omitempty"`
 }
 
 type Hit struct {
@@ -32,6 +35,7 @@ type Hit struct {
 	EndLine  int      `json:"end_line,omitempty"`
 	Symbol   string   `json:"symbol,omitempty"`
 	Revision string   `json:"revision"`
+	Worktree bool     `json:"worktree,omitempty"`
 	Reasons  []Reason `json:"reasons"`
 }
 

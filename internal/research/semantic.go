@@ -13,7 +13,13 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, address source.Address, sha string, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
+type searchTarget struct {
+	address source.Address
+	sha     string
+	tree    *source.Worktree
+}
+
+func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, target searchTarget, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
@@ -53,18 +59,27 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	if err != nil {
 		return unavailable(fmt.Sprintf("semantic query: %v", err))
 	}
-	status, version, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, address, sha, index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown})
+	request := index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown}
+	var coverage Coverage
+	var matches []semantic.Match
+	if target.tree != nil {
+		var state index.WorktreeState
+		state, matches, err = store.SearchSemanticWorktree(ctx, db, profile.Contract, *target.tree, request)
+		coverage = Coverage{Status: state.Coverage, Revision: state.IndexedVersion, IndexedDigest: state.IndexedDigest, CurrentDigest: state.CurrentDigest}
+	} else {
+		coverage.Status, coverage.Revision, matches, err = store.SearchSemanticRevision(ctx, db, profile.Contract, target.address, target.sha, request)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailable("semantic_index_not_found")
 	}
 	if err != nil {
 		return unavailable(fmt.Sprintf("read semantic index: %v", err))
 	}
-	addSemanticMatches(groups, sha, matches, g)
+	addSemanticMatches(groups, target.sha, matches, g)
 	if err := ctx.Err(); err != nil {
 		return Coverage{}, err
 	}
-	return Coverage{Status: status, Revision: version}, nil
+	return coverage, nil
 }
 
 func addSemanticMatches(groups map[End]*candidate, sha string, matches []semantic.Match, g *graph.Graph) {

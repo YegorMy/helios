@@ -211,6 +211,29 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if !reflect.DeepEqual(expression, commitResult) {
 		t.Fatalf("expression: %+v, want %+v", expression, commitResult)
 	}
+	_, published, err := store.UpdateSemanticWorktree(ctx, db, t.Name(), "", *profile, embedder.Embed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := query(`{"question":"uncommitted edit","worktree":true}`)
+	wantWork := []research.Hit{{
+		Path: "a.md", Line: 1, EndLine: 1, Revision: c, Worktree: true,
+		Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}},
+	}}
+	if published.ContentDigest == "" || work.Graph != (research.Coverage{Status: "unavailable", Revision: c, Reason: "not_indexed"}) ||
+		work.Semantic != (research.Coverage{Status: "exact", Revision: c, IndexedDigest: published.ContentDigest, CurrentDigest: published.ContentDigest}) ||
+		!reflect.DeepEqual(work.Hits, wantWork) {
+		t.Fatalf("worktree: %+v, published: %+v", work, published)
+	}
+	if err := os.Remove(filepath.Join(repo, "a.md")); err != nil {
+		t.Fatal(err)
+	}
+	deleted := query(`{"question":"uncommitted edit","worktree":true}`)
+	if deleted.Graph != work.Graph || deleted.Semantic.Status != "stale" || deleted.Semantic.Revision != c ||
+		deleted.Semantic.IndexedDigest != published.ContentDigest || deleted.Semantic.CurrentDigest == "" ||
+		deleted.Semantic.CurrentDigest == published.ContentDigest || len(deleted.Hits) != 0 {
+		t.Fatalf("deleted worktree: %+v", deleted)
+	}
 	if err := os.WriteFile(config, []byte(strings.Replace(settings, `"dimensions":16`, `"dimensions":32`, 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
