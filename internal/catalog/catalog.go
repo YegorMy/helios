@@ -89,6 +89,10 @@ CREATE TABLE views (
   policy_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
   PRIMARY KEY (family, name), FOREIGN KEY (family) REFERENCES families(id)
 );
+CREATE TABLE view_owners (
+  family TEXT NOT NULL, view TEXT NOT NULL, owner TEXT NOT NULL,
+  PRIMARY KEY (family, view, owner), FOREIGN KEY (family, view) REFERENCES views(family, name)
+);
 CREATE TABLE files (
   family TEXT NOT NULL, view TEXT NOT NULL, path TEXT NOT NULL, digest TEXT,
   PRIMARY KEY (family, view, path), FOREIGN KEY (family, view) REFERENCES views(family, name)
@@ -158,7 +162,7 @@ func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Resul
 }
 
 // SaveDelta publishes a named view containing only changed paths.
-func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, result semantic.Result) error {
+func (c *Catalog) SaveDelta(ctx context.Context, name, owner string, delta Delta, result semantic.Result) error {
 	if name == "" {
 		return fmt.Errorf("delta name is empty")
 	}
@@ -169,6 +173,9 @@ func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, resul
 	defer tx.Rollback()
 	id := delta.Contract.ID()
 	if err := insertView(ctx, tx, id, name, delta.View); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO view_owners VALUES (?, ?, ?)`, id, name, owner); err != nil {
 		return err
 	}
 	for _, change := range delta.Changes {
@@ -182,6 +189,65 @@ func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, resul
 	}
 	if err := insertResult(ctx, tx, id, name, result); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// AddOwner attaches an owner to an existing named view.
+func (c *Catalog) AddOwner(ctx context.Context, familyID, name, owner string) error {
+	if name == "" {
+		return fmt.Errorf("delta name is empty")
+	}
+	_, err := c.db.ExecContext(ctx, `INSERT INTO view_owners VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, familyID, name, owner)
+	return err
+}
+
+// RemoveOwner deletes the view and its unreferenced vectors when its last owner leaves.
+func (c *Catalog) RemoveOwner(ctx context.Context, familyID, name, owner string) error {
+	if name == "" {
+		return fmt.Errorf("delta name is empty")
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	removed, err := tx.ExecContext(ctx, `DELETE FROM view_owners WHERE family = ? AND view = ? AND owner = ?`, familyID, name, owner)
+	if err != nil {
+		return err
+	}
+	n, err := removed.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	var remaining bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM view_owners WHERE family = ? AND view = ?)`, familyID, name).Scan(&remaining); err != nil {
+		return err
+	}
+	if !remaining {
+		keys := make(map[semantic.Key]struct{})
+		rows, err := tx.QueryContext(ctx, `SELECT key FROM occurrences WHERE family = ? AND view = ?`, familyID, name)
+		if err != nil {
+			return err
+		}
+		if err := collectKeys(rows, keys); err != nil {
+			return err
+		}
+		for _, query := range []string{
+			`DELETE FROM occurrences WHERE family = ? AND view = ?`,
+			`DELETE FROM files WHERE family = ? AND view = ?`,
+			`DELETE FROM views WHERE family = ? AND name = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, query, familyID, name); err != nil {
+				return err
+			}
+		}
+		if err := releaseKeys(ctx, tx, familyID, keys); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -214,19 +280,7 @@ WHERE family = ? AND name = ?`, view.Version, view.PolicyDigest, view.ContentDig
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return err
-			}
-			var key semantic.Key
-			copy(key[:], raw)
-			keys[key] = struct{}{}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := collectKeys(rows, keys); err != nil {
 			return err
 		}
 		if err := deletePath(ctx, tx, id, name, change.Path); err != nil {
@@ -295,19 +349,7 @@ ON o.family = v.family AND o.view = v.name AND o.path = ? WHERE v.family = ?`, c
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return err
-			}
-			var key semantic.Key
-			copy(key[:], raw)
-			keys[key] = struct{}{}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := collectKeys(rows, keys); err != nil {
 			return err
 		}
 
@@ -387,6 +429,20 @@ func deletePath(ctx context.Context, tx *sql.Tx, id, name, path string) error {
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = ? AND path = ?`, id, name, path)
 	return err
+}
+
+func collectKeys(rows *sql.Rows, keys map[semantic.Key]struct{}) error {
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var key semantic.Key
+		copy(key[:], raw)
+		keys[key] = struct{}{}
+	}
+	return rows.Err()
 }
 
 func releaseKeys(ctx context.Context, tx *sql.Tx, id string, keys map[semantic.Key]struct{}) error {
