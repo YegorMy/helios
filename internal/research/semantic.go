@@ -12,7 +12,7 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func semanticCandidates(ctx context.Context, q Query, store index.Store, sha string, groups map[End]*candidate) (Coverage, error) {
+func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, sha string, groups map[End]*candidate) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
@@ -48,7 +48,7 @@ func semanticCandidates(ctx context.Context, q Query, store index.Store, sha str
 		return unavailable(fmt.Sprintf("open semantic catalog: %v", err))
 	}
 	defer db.Close()
-	vector, err := embedder.Query(ctx, q.Question)
+	vector, err := embedder.Query(ctx, question)
 	if err != nil {
 		return unavailable(fmt.Sprintf("semantic query: %v", err))
 	}

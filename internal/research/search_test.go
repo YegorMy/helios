@@ -2,8 +2,12 @@ package research
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +15,8 @@ import (
 
 	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/semantic"
+	"github.com/YegorMy/helios/internal/source"
 )
 
 const revision = "0123456789abcdef0123456789abcdef01234567"
@@ -43,7 +49,157 @@ func fixture() *graph.Graph {
 
 func search(t *testing.T, q Query) Result {
 	t.Helper()
-	return Result{Hits: firstScreen(graphCandidates(q, revision, fixture()))}
+	return Result{Hits: firstScreen(graphHits(q, revision, fixture()))}
+}
+
+func graphHits(q Query, sha string, g *graph.Graph) map[End]*candidate {
+	groups, _ := graphCandidates(q, sha, g)
+	return groups
+}
+
+func TestSemanticQuestion(t *testing.T) {
+	g := fixture()
+	g.Edges = append(g.Edges, graph.Edge{From: 0, To: 3, Kind: "calls"})
+	for _, tc := range []struct {
+		q    Query
+		want string
+	}{
+		{Query{Question: "Price"}, "Price Total"},
+		{Query{Question: "pkg.Price"}, "pkg.Price Total"},
+		{Query{Question: "Total"}, "Total Other Price"},
+		{Query{Question: "Price Total"}, "Price Total Other"},
+		{Query{Question: "pkg/price.go"}, "pkg/price.go"},
+		{Query{Question: "price.go"}, "price.go"},
+		{Query{Question: "PriceExtr"}, "PriceExtr"},
+		{Query{Question: "Price", Local: true}, "Price"},
+		{Query{Question: "Price", Paths: []string{"pkg/price.go"}}, "Price"},
+		{Query{Question: "Price", Symbols: []string{"Price"}}, "Price"},
+		{Query{Question: "Price", Relation: "calls", Direction: "incoming"}, "Price"},
+	} {
+		t.Run(fmt.Sprintf("%+v", tc.q), func(t *testing.T) {
+			_, got := graphCandidates(tc.q, revision, g)
+			if got != tc.want {
+				t.Fatalf("question=%q, want %q", got, tc.want)
+			}
+		})
+	}
+	many := fixture()
+	for _, name := range []string{"Zulu", "Echo", "Delta", "Charlie", "Bravo", "Alpha", "Foxtrot", "alpha"} {
+		many.Nodes = append(many.Nodes, graph.Node{Name: name, Type: "function"})
+		many.Edges = append(many.Edges, graph.Edge{From: 3, To: len(many.Nodes) - 1, Kind: "calls"})
+	}
+	if _, got := graphCandidates(Query{Question: "Price"}, revision, many); got != "Price Alpha Bravo Charlie Delta Echo Foxtrot" {
+		t.Fatalf("limited question=%q", got)
+	}
+
+	ctx := context.Background()
+	local, err := semantic.NewLocalTerms(semantic.EmbedderOptions{Protocol: "local-terms-v1", Dimensions: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, question := graphCandidates(Query{Question: "Price"}, revision, g)
+	vector, err := local.Query(ctx, question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vectors, err := local.Embed(ctx, []string{"Total"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := semantic.Nearest(vector, 1, func(visit func(semantic.Occurrence, []float32) error) error {
+		return visit(semantic.Occurrence{Path: "notes.md", Text: "Total"}, vectors[0])
+	})
+	if err != nil || len(matches) != 1 || matches[0].Occurrence.Text != "Total" {
+		t.Fatalf("matches=%+v err=%v", matches, err)
+	}
+
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo := filepath.Join(root, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("symbolic-ref", "HEAD", "refs/heads/base")
+	if err := os.WriteFile(filepath.Join(repo, "notes.md"), []byte("Total\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "notes.md")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+	sha := git("rev-parse", "HEAD")
+	config, err := index.ConfigPath(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf(`{"base_ref":"refs/heads/base","semantic":{"embedder":{"provider":"local","dimensions":4096}},"storage":{"directory":%q}}`, filepath.Join(root, "data"))
+	if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := index.Open(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Prepare(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	query := Query{Question: "Price"}
+	without, err := Search(ctx, query, store)
+	if err != nil || without.Graph.Reason != "not_indexed" || len(without.Hits) != 0 {
+		t.Fatalf("without graph=%+v err=%v", without, err)
+	}
+	common, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyData, err := json.Marshal(struct {
+		Common    string
+		SHA       string
+		Selection source.Selection
+	}{common, sha, store.Selection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256(keyData)
+	data, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, fmt.Sprintf("%x.json", key)), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Search(ctx, query, store)
+	if err != nil || result.Graph.Status != "exact" || result.Semantic.Status != "exact" {
+		t.Fatalf("search=%+v err=%v", result, err)
+	}
+	found := false
+	for _, hit := range result.Hits {
+		if hit.Path == "notes.md" && reflect.DeepEqual(hit.Reasons, []Reason{{Source: "semantic", Kind: "similarity"}}) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Total semantic hit missing: %+v", result.Hits)
+	}
+	t.Logf("Price -> %q; semantic hit: notes.md, similarity", question)
 }
 
 func TestSearchDefinitionsAndCalls(t *testing.T) {
@@ -99,9 +255,9 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
-			result := Result{Hits: firstScreen(graphCandidates(Query{Question: tc.question}, revision, g))}
+			hits := firstScreen(graphHits(Query{Question: tc.question}, revision, g))
 			var got []End
-			for _, hit := range result.Hits {
+			for _, hit := range hits {
 				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
 			}
 			if !reflect.DeepEqual(got, tc.want) {
@@ -199,14 +355,14 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})
 	}
-	hits := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	hits := firstScreen(graphHits(Query{Symbols: []string{"Price"}}, revision, g))
 	if len(hits) != 6 || hits[0].Path != "путь/00.go" || hits[5].Path != "путь/05.go" {
 		t.Fatalf("%+v", hits)
 	}
 	for i, j := 0, len(g.Nodes)-1; i < j; i, j = i+1, j-1 {
 		g.Nodes[i], g.Nodes[j] = g.Nodes[j], g.Nodes[i]
 	}
-	again := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	again := firstScreen(graphHits(Query{Symbols: []string{"Price"}}, revision, g))
 	if !reflect.DeepEqual(hits, again) {
 		t.Fatalf("order changed: %+v", again)
 	}
@@ -219,7 +375,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 1, To: 0, Kind: "calls", CallLine: i + 3})
 	}
-	hits = firstScreen(graphCandidates(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g))
+	hits = firstScreen(graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g))
 	data, _ := json.Marshal(hits)
 	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
 		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))
