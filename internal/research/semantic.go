@@ -7,12 +7,13 @@ import (
 	"fmt"
 
 	"github.com/YegorMy/helios/internal/catalog"
+	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/semantic"
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, sha string, groups map[End]*candidate) (Coverage, error) {
+func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, sha string, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
@@ -60,6 +61,14 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	if err != nil {
 		return unavailable(fmt.Sprintf("read semantic index: %v", err))
 	}
+	addSemanticMatches(groups, sha, matches, g)
+	if err := ctx.Err(); err != nil {
+		return Coverage{}, err
+	}
+	return Coverage{Status: status, Revision: version}, nil
+}
+
+func addSemanticMatches(groups map[End]*candidate, sha string, matches []semantic.Match, g *graph.Graph) {
 	for _, match := range matches {
 		o := match.Occurrence
 		end := End{Path: o.Path, Line: o.StartLine}
@@ -74,8 +83,22 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		}
 		c.reasons = append(c.reasons, Reason{Source: "semantic", Kind: "similarity"})
 	}
-	if err := ctx.Err(); err != nil {
-		return Coverage{}, err
+	if g == nil || len(matches) == 0 {
+		return
 	}
-	return Coverage{Status: status, Revision: version}, nil
+	anchors := make(map[int]bool)
+	for i, node := range g.Nodes {
+		for _, match := range matches {
+			o := match.Occurrence
+			if node.File == o.Path && (node.Type == "file" || node.Line >= o.StartLine && node.Line <= o.EndLine) {
+				anchors[i] = true
+				break
+			}
+		}
+	}
+	for _, edge := range g.Edges {
+		if edge.Kind == "calls" && anchors[edge.To] {
+			addGraphEdge(groups, sha, g, edge, edge.From, 0)
+		}
+	}
 }
