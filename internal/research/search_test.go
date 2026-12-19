@@ -245,6 +245,7 @@ func TestCoverageAndValidation(t *testing.T) {
 		want string
 	}{
 		{Query{}, "question, path or symbol is required"},
+		{Query{Question: "x", Ref: "refs/heads/topic", Revision: "HEAD"}, "ref and revision cannot be combined"},
 		{Query{Question: "x", Relation: "calls"}, "relation and direction must be provided together"},
 		{Query{Question: "x", Direction: "incoming"}, "relation and direction must be provided together"},
 		{Query{Question: "x", Relation: "nope", Direction: "incoming"}, `unknown relation "nope"`},

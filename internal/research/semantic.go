@@ -13,7 +13,7 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, sha string, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
+func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, address source.Address, sha string, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
@@ -53,7 +53,6 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	if err != nil {
 		return unavailable(fmt.Sprintf("semantic query: %v", err))
 	}
-	address := source.Address{Kind: source.CommitAddress, Commit: sha}
 	status, version, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, address, sha, index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown})
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailable("semantic_index_not_found")

@@ -184,6 +184,33 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if stale.Semantic != (research.Coverage{Status: "base_only", Revision: b}) || len(stale.Hits) != 0 {
 		t.Fatalf("stale: %+v", stale)
 	}
+	git("checkout", "-qb", "topic", b)
+	write("branch unique fragment\n")
+	c := commit("C")
+	embedder, err := semantic.NewLocalTerms(profile.Contract.Embedder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.UpdateSemanticRef(ctx, db, "refs/heads/topic", t.Name(), "", *profile, embedder.Embed); err != nil {
+		t.Fatal(err)
+	}
+	write("uncommitted edit\n")
+	branch := query(`{"question":"branch unique fragment","ref":"refs/heads/topic"}`)
+	wantBranch := []research.Hit{
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
+	}
+	if branch.Graph != (research.Coverage{Status: "unavailable", Revision: c, Reason: "not_indexed"}) ||
+		branch.Semantic != (research.Coverage{Status: "exact", Revision: c}) || !reflect.DeepEqual(branch.Hits, wantBranch) {
+		t.Fatalf("branch: %+v", branch)
+	}
+	commitResult := query(`{"question":"branch unique fragment","revision":"` + c + `"}`)
+	if commitResult.Graph != branch.Graph || commitResult.Semantic != (research.Coverage{Status: "base_only", Revision: b}) || len(commitResult.Hits) != 0 {
+		t.Fatalf("commit: %+v", commitResult)
+	}
+	expression := query(`{"question":"branch unique fragment","revision":"refs/heads/topic~0"}`)
+	if !reflect.DeepEqual(expression, commitResult) {
+		t.Fatalf("expression: %+v, want %+v", expression, commitResult)
+	}
 	if err := os.WriteFile(config, []byte(strings.Replace(settings, `"dimensions":16`, `"dimensions":32`, 1)), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import "github.com/YegorMy/helios/internal/source"
 type Query struct {
 	Question  string            `json:"question,omitempty"`
 	Revision  string            `json:"revision,omitempty"`
+	Ref       string            `json:"ref,omitempty"`
 	Paths     []string          `json:"paths,omitempty"`
 	Symbols   []string          `json:"symbols,omitempty"`
 	Relation  string            `json:"relation,omitempty"`

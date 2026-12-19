@@ -57,7 +57,7 @@ func TestResearchCode(t *testing.T) {
 	if len(list.Tools) != 1 || list.Tools[0].Name != "research_code" {
 		t.Fatalf("tools: %+v", list.Tools)
 	}
-	const description = "Find code in the configured checkout by question, paths or symbols. Set relation (calls, imports, imports_via_reexport, contains) and direction (incoming or outgoing) to follow a link. Paths are relative to the Git root. Use shown to exclude already shown lines by Git-root-relative path and inclusive start and end line numbers, starting at 1. Revision defaults to HEAD. Set local to true to disable all semantic search."
+	const description = "Find code in the configured checkout by question, paths or symbols. Set relation (calls, imports, imports_via_reexport, contains) and direction (incoming or outgoing) to follow a link. Paths are relative to the Git root. Use shown to exclude already shown lines by Git-root-relative path and inclusive start and end line numbers, starting at 1. Set ref to a full ref name to search a named branch, or revision to a Git expression to search a commit, but not both. Revision defaults to HEAD. Set local to true to disable all semantic search."
 	if list.Tools[0].Description != description {
 		t.Fatalf("description: %q", list.Tools[0].Description)
 	}
@@ -72,17 +72,17 @@ func TestResearchCode(t *testing.T) {
 	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"question", "revision", "paths", "symbols", "relation", "direction", "local", "shown"} {
+	for _, name := range []string{"question", "revision", "ref", "paths", "symbols", "relation", "direction", "local", "shown"} {
 		if _, ok := schema.Properties[name]; !ok {
 			t.Errorf("missing input property %q", name)
 		}
 	}
-	if len(schema.Properties) != 8 || len(schema.Required) != 0 {
+	if len(schema.Properties) != 9 || len(schema.Required) != 0 {
 		t.Fatalf("input schema: %s", schemaJSON)
 	}
 
 	for _, query := range []research.Query{
-		{Question: "Where is the price computed?", Shown: source.ShownLines{"pkg/price.go": {{Start: 3, End: 5}}}},
+		{Question: "Where is the price computed?", Ref: "refs/heads/topic", Shown: source.ShownLines{"pkg/price.go": {{Start: 3, End: 5}}}},
 		{Symbols: []string{"Price"}, Paths: []string{"pkg/price.go"}, Relation: "calls", Direction: "incoming", Local: true, Revision: "abc123"},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: query})
