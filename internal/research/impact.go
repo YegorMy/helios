@@ -5,6 +5,46 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
+type edgeGroup struct {
+	kind     string
+	from, to graph.Node
+}
+
+func groupEdge(g *graph.Graph, edge graph.Edge) edgeGroup {
+	from, to := g.Nodes[edge.From], g.Nodes[edge.To]
+	from.Line, to.Line = 0, 0
+	return edgeGroup{kind: edge.Kind, from: from, to: to}
+}
+
+func edgeChanges(before, after *graph.Graph, changes []source.FileDiff) ([]Reason, []Reason) {
+	left, right := unmatchedEdges(before, after, changes)
+	leftGroups, rightGroups := make(map[edgeGroup]bool), make(map[edgeGroup]bool)
+	for _, edge := range left {
+		leftGroups[groupEdge(before, edge)] = true
+	}
+	for _, edge := range right {
+		rightGroups[groupEdge(after, edge)] = true
+	}
+	var oldReasons, newReasons []Reason
+	for _, edge := range left {
+		reason := graphEdgeReason(before, edge)
+		reason.Change = "removed"
+		if rightGroups[groupEdge(before, edge)] {
+			reason.Change = "touched"
+		}
+		oldReasons = append(oldReasons, reason)
+	}
+	for _, edge := range right {
+		reason := graphEdgeReason(after, edge)
+		reason.Change = "added"
+		if leftGroups[groupEdge(after, edge)] {
+			reason.Change = "touched"
+		}
+		newReasons = append(newReasons, reason)
+	}
+	return oldReasons, newReasons
+}
+
 func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]graph.Edge, []graph.Edge) {
 	hunks := make(map[string][]source.Hunk, len(changes))
 	for _, change := range changes {
@@ -44,25 +84,24 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 			nodes[i] = index
 		}
 	}
-	afterEdges := make(map[graph.Edge]int, len(after.Edges))
-	for i, edge := range after.Edges {
-		afterEdges[edge] = i
+	afterEdges := make(map[graph.Edge]struct{}, len(after.Edges))
+	for _, edge := range after.Edges {
+		afterEdges[edge] = struct{}{}
 	}
-	matched := make([]bool, len(after.Edges))
 	var left, right []graph.Edge
 	for _, edge := range before.Edges {
 		line, ok := translate(before.Nodes[edge.From].File, edge.CallLine)
 		if ok && nodes[edge.From] >= 0 && nodes[edge.To] >= 0 {
 			mapped := graph.Edge{From: nodes[edge.From], To: nodes[edge.To], Kind: edge.Kind, CallLine: line}
-			if index, found := afterEdges[mapped]; found {
-				matched[index] = true
+			if _, found := afterEdges[mapped]; found {
+				delete(afterEdges, mapped)
 				continue
 			}
 		}
 		left = append(left, edge)
 	}
-	for i, edge := range after.Edges {
-		if !matched[i] {
+	for _, edge := range after.Edges {
+		if _, found := afterEdges[edge]; found {
 			right = append(right, edge)
 		}
 	}

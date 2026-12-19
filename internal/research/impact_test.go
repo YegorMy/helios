@@ -8,7 +8,7 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func TestUnmatchedEdges(t *testing.T) {
+func TestEdgeChanges(t *testing.T) {
 	before := graph.Graph{
 		Nodes: []graph.Node{
 			{File: "app.js", Name: "format", Type: "function", Line: 2},
@@ -20,6 +20,7 @@ func TestUnmatchedEdges(t *testing.T) {
 			{From: 1, To: 0, Kind: "calls", CallLine: 7},
 			{From: 1, To: 0, Kind: "calls", CallLine: 11},
 			{From: 2, To: 0, Kind: "calls", CallLine: 4},
+			{From: 2, To: 1, Kind: "calls", CallLine: 5},
 		},
 	}
 	after := graph.Graph{
@@ -32,6 +33,7 @@ func TestUnmatchedEdges(t *testing.T) {
 		Edges: []graph.Edge{
 			{From: 0, To: 1, Kind: "calls", CallLine: 4},
 			{From: 2, To: 3, Kind: "calls", CallLine: 10},
+			{From: 0, To: 2, Kind: "calls", CallLine: 5},
 		},
 	}
 	changes := []source.FileDiff{
@@ -41,13 +43,23 @@ func TestUnmatchedEdges(t *testing.T) {
 		}},
 		{Path: "client.js", Kind: "modified", Hunks: []source.Hunk{
 			{Before: source.DiffSide{Start: 1, Lines: []string{"old import"}}, After: source.DiffSide{Start: 1, Lines: []string{"new import"}}},
+			{Before: source.DiffSide{Start: 5, Lines: []string{"run(old)"}}, After: source.DiffSide{Start: 5, Lines: []string{"run(new)"}}},
 		}},
 	}
-	left, right := unmatchedEdges(&before, &after, changes)
-	if want := []graph.Edge{before.Edges[0], before.Edges[2]}; !reflect.DeepEqual(left, want) {
+	left, right := edgeChanges(&before, &after, changes)
+	wantLeft := []Reason{
+		{Source: "graph", Kind: "calls", From: &End{Path: "app.js", Symbol: "run", Line: 5}, To: &End{Path: "app.js", Symbol: "format", Line: 2}, CallLine: 7, Change: "removed"},
+		{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "app.js", Symbol: "format", Line: 2}, CallLine: 4, Change: "removed"},
+		{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "app.js", Symbol: "run", Line: 5}, CallLine: 5, Change: "touched"},
+	}
+	if want := wantLeft; !reflect.DeepEqual(left, want) {
 		t.Errorf("before = %#v, want %#v", left, want)
 	}
-	if want := []graph.Edge{after.Edges[0]}; !reflect.DeepEqual(right, want) {
+	wantRight := []Reason{
+		{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "lib.js", Symbol: "format", Line: 2}, CallLine: 4, Change: "added"},
+		{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "app.js", Symbol: "run", Line: 6}, CallLine: 5, Change: "touched"},
+	}
+	if want := wantRight; !reflect.DeepEqual(right, want) {
 		t.Errorf("after = %#v, want %#v", right, want)
 	}
 }
