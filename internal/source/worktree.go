@@ -29,32 +29,25 @@ func ReadWorktree(ctx context.Context, repo string, selection Selection, receive
 	records := bytes.Split(out, []byte{0})
 	var paths []string
 	deleted := make(map[string]bool)
-	untracked := make(map[string]bool)
 	for i := 0; i < len(records)-1; i++ {
 		record := records[i]
 		if len(record) < 4 || record[2] != ' ' {
 			return fmt.Errorf("invalid git status entry")
 		}
 		status, path := string(record[:2]), string(record[3:])
-		if strings.ContainsAny(status, "RC") {
-			i++
-		}
 		if !selection.includes(path) {
 			continue
 		}
 		if _, exists := deleted[path]; !exists {
 			paths = append(paths, path)
 		}
-		if status == "??" {
-			untracked[path] = true
-		}
-		deleted[path] = !untracked[path] && strings.Contains(status, "D")
+		deleted[path] = status == "D "
 	}
 	for _, path := range paths {
 		change := Change{Path: path, Deleted: deleted[path]}
 		if !change.Deleted {
 			info, err := worktreeInfo(repo, path)
-			if err != nil {
+			if err != nil && !os.IsNotExist(err) {
 				return err
 			}
 			if info == nil || !info.Mode().IsRegular() || info.Size() > selection.MaxFileBytes {
