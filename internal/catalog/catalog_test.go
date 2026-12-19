@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -620,10 +621,20 @@ func TestIndependentViewCache(t *testing.T) {
 	}}, secondResult); err != nil {
 		t.Fatal(err)
 	}
-	expired, err := c.ExpiredCaches(ctx, day(0))
-	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "first", day0, false}}) {
-		t.Fatalf("owner publication created cache: %#v, %v", expired, err)
+	checkMaintenance := func(boundary time.Time, want []MaintenanceView) {
+		t.Helper()
+		got, err := c.Maintenance(ctx, boundary)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("maintenance at %s: %#v, want %#v, err=%v", boundary, got, want, err)
+		}
 	}
+	baseMeta := MaintenanceView{FamilyID: id, Version: "base", Occurrences: 1}
+	firstMeta := MaintenanceView{FamilyID: id, Name: "first", Version: "first", Owners: []string{"client"}, CacheAt: &day0, CacheExpired: true, Occurrences: 1}
+	secondMeta := MaintenanceView{FamilyID: id, Name: "second", Version: "second", Owners: []string{"watch"}, Occurrences: 1}
+	checkMaintenance(day(0).Add(-time.Nanosecond), []MaintenanceView{
+		baseMeta, {FamilyID: id, Name: "first", Version: "first", Owners: []string{"client"}, CacheAt: &day0, Occurrences: 1}, secondMeta,
+	})
+	checkMaintenance(day(0), []MaintenanceView{baseMeta, firstMeta, secondMeta})
 	if err := c.KeepCache(ctx, id, "second", day0); err != nil {
 		t.Fatal(err)
 	}
@@ -651,14 +662,15 @@ func TestIndependentViewCache(t *testing.T) {
 	secondCase := viewCase{"second", second, []File{{"a", "A"}, {"y", "Y"}},
 		[]semantic.Occurrence{baseResult.Occurrences[0], secondResult.Occurrences[0]}, [][]float32{{65, -65}, {89, -89}}}
 	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
-	expired, err = c.ExpiredCaches(ctx, day(8).Add(-7*24*time.Hour))
-	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "first", day0, false}}) {
-		t.Fatalf("day 8: %#v, %v", expired, err)
-	}
+	day4 := day(4)
+	secondMeta.Owners, secondMeta.CacheAt = nil, &day4
+	checkMaintenance(day(8).Add(-7*24*time.Hour), []MaintenanceView{baseMeta, firstMeta, secondMeta})
 	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
 	if err := c.RemoveCache(ctx, id, "first"); err != nil {
 		t.Fatal(err)
 	}
+	firstMeta.CacheAt, firstMeta.CacheExpired = nil, false
+	checkMaintenance(day(1), []MaintenanceView{baseMeta, firstMeta, secondMeta})
 	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
 	if err := c.RemoveOwner(ctx, id, "first", "client"); err != nil {
 		t.Fatal(err)
@@ -667,14 +679,10 @@ func TestIndependentViewCache(t *testing.T) {
 		t.Fatalf("first view after client leaves: %v", err)
 	}
 	checkCatalogViews(t, ctx, c, contract, []viewCase{secondCase})
-	expired, err = c.ExpiredCaches(ctx, day(4))
-	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "second", day(4), true}}) {
-		t.Fatalf("inclusive boundary: %#v, %v", expired, err)
-	}
-	expired, err = c.ExpiredCaches(ctx, day(12).Add(-7*24*time.Hour))
-	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "second", day(4), true}}) {
-		t.Fatalf("day 12: %#v, %v", expired, err)
-	}
+	checkMaintenance(day(4).Add(-time.Nanosecond), []MaintenanceView{baseMeta, secondMeta})
+	secondMeta.CacheExpired = true
+	checkMaintenance(day(4), []MaintenanceView{baseMeta, secondMeta})
+	checkMaintenance(day(12).Add(-7*24*time.Hour), []MaintenanceView{baseMeta, secondMeta})
 	checkCatalogViews(t, ctx, c, contract, []viewCase{secondCase})
 	if err := c.RemoveCache(ctx, id, "second"); err != nil {
 		t.Fatal(err)
@@ -700,4 +708,64 @@ func TestIndependentViewCache(t *testing.T) {
 	checkCatalogViews(t, ctx, c, contract, []viewCase{
 		{"", base, []File{{"a", "A"}}, baseResult.Occurrences, [][]float32{{65, -65}}},
 	})
+	checkMaintenance(day(12), []MaintenanceView{baseMeta})
+}
+
+func TestMaintenanceFamilies(t *testing.T) {
+	ctx := context.Background()
+	c, err := Create(ctx, filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	cacheAt := time.Date(2026, 1, 1, 0, 0, 0, 456, time.UTC)
+	var want []MaintenanceView
+	for i := range 2 {
+		contract := semantic.Contract{Embedder: semantic.EmbedderOptions{Protocol: "test", Dimensions: 2 + i}, CharsPerToken: 4}
+		id := contract.ID()
+		prepare, _ := catalogPrepare(t, ctx, c, id)
+		baseResult := prepare([]semantic.Fragment{catalogFragment("base", "A", 1), catalogFragment("base", "A", 3)})
+		base := View{Contract: contract, Version: "base"}
+		if err := c.SaveBase(ctx, Base{View: base, Files: []File{{"base", "A"}}}, baseResult); err != nil {
+			t.Fatal(err)
+		}
+		deltaResult := prepare([]semantic.Fragment{catalogFragment("delta", "A", 5)})
+		delta := Delta{View: View{Contract: contract, Version: "delta"}, Changes: []Change{{Path: "delta", Digest: "A"}}}
+		if err := c.SaveDelta(ctx, "same", ownedBy("z"), delta, deltaResult); err != nil {
+			t.Fatal(err)
+		}
+		owners := []string{"z"}
+		if i == 0 {
+			if err := c.AddOwner(ctx, id, "same", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.KeepCache(ctx, id, "same", cacheAt); err != nil {
+				t.Fatal(err)
+			}
+			owners = []string{"a", "z"}
+		}
+		var visible int
+		if err := c.Walk(ctx, id, "same", func(semantic.Occurrence, []float32) error {
+			visible++
+			return nil
+		}); err != nil || visible != 3 {
+			t.Fatalf("family %s visible=%d err=%v", id, visible, err)
+		}
+		want = append(want, MaintenanceView{FamilyID: id, Version: "base", Occurrences: 2})
+		meta := MaintenanceView{FamilyID: id, Name: "same", Version: "delta", Owners: owners, Occurrences: 1}
+		if i == 0 {
+			meta.CacheAt, meta.CacheExpired = &cacheAt, true
+		}
+		want = append(want, meta)
+	}
+	sort.Slice(want, func(i, j int) bool {
+		if want[i].FamilyID != want[j].FamilyID {
+			return want[i].FamilyID < want[j].FamilyID
+		}
+		return want[i].Name < want[j].Name
+	})
+	got, err := c.Maintenance(ctx, cacheAt)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("maintenance: %#v, want %#v, err=%v", got, want, err)
+	}
 }
