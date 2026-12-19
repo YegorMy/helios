@@ -194,6 +194,27 @@ esac
 	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
 		t.Fatalf("index HEAD JSON %q: %v", out, err)
 	}
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Start() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	work := query(`{"question":"Run","worktree":true,"local":true}`)
+	if work.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
+		work.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || len(work.Hits) != 0 {
+		t.Fatalf("worktree: %+v", work)
+	}
+	headResult := query(`{"question":"Run","local":true}`)
+	wantHead := []research.Hit{
+		{Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Reasons: []research.Reason{{Source: "graph", Kind: "definition"}}},
+		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{{
+			Source: "graph", Kind: "calls", CallLine: 5,
+			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
+			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
+		}}},
+	}
+	if headResult.Graph != (research.Coverage{Status: "exact", Revision: head}) ||
+		headResult.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || !reflect.DeepEqual(headResult.Hits, wantHead) {
+		t.Fatalf("HEAD: %+v, want %+v", headResult, wantHead)
+	}
 	if err := os.WriteFile(firstGraph, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}

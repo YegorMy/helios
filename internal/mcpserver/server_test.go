@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/YegorMy/helios/internal/research"
@@ -27,7 +28,7 @@ func TestResearchCode(t *testing.T) {
 				Graph:    research.Coverage{Status: "exact", Revision: "abc123"},
 				Semantic: research.Coverage{Status: "unavailable", Reason: "local"},
 				Hits: []research.Hit{{
-					Path: "pkg/total.go", Line: 12, Symbol: "Total", Revision: "abc123",
+					Path: "pkg/total.go", Line: 12, Symbol: "Total", Revision: "abc123", Worktree: query.Worktree,
 					Reasons: []research.Reason{{
 						Source: "graph", Kind: "calls", CallLine: 14,
 						From: &research.End{Path: "pkg/total.go", Symbol: "Total", Line: 12},
@@ -57,7 +58,7 @@ func TestResearchCode(t *testing.T) {
 	if len(list.Tools) != 1 || list.Tools[0].Name != "research_code" {
 		t.Fatalf("tools: %+v", list.Tools)
 	}
-	const description = "Find code in the configured checkout by question, paths or symbols. Set relation (calls, imports, imports_via_reexport, contains) and direction (incoming or outgoing) to follow a link. Paths are relative to the Git root. Use shown to exclude already shown lines by Git-root-relative path and inclusive start and end line numbers, starting at 1. Set ref to a full ref name to search a named branch, or revision to a Git expression to search a commit, but not both. Revision defaults to HEAD. Set local to true to disable all semantic search."
+	const description = "Find code in the configured checkout by question, paths or symbols. Set relation (calls, imports, imports_via_reexport, contains) and direction (incoming or outgoing) to follow a link. Paths are relative to the Git root. Use shown to exclude already shown lines by Git-root-relative path and inclusive start and end line numbers, starting at 1. Choose at most one source: worktree=true for files on disk in the configured checkout, ref for a full ref name at its current tip, or revision for a Git expression (default: HEAD). For worktree hits, revision is the underlying HEAD; read the lines on disk. Set local to true to disable all semantic search."
 	if list.Tools[0].Description != description {
 		t.Fatalf("description: %q", list.Tools[0].Description)
 	}
@@ -72,17 +73,17 @@ func TestResearchCode(t *testing.T) {
 	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"question", "revision", "ref", "paths", "symbols", "relation", "direction", "local", "shown"} {
+	for _, name := range []string{"question", "revision", "ref", "worktree", "paths", "symbols", "relation", "direction", "local", "shown"} {
 		if _, ok := schema.Properties[name]; !ok {
 			t.Errorf("missing input property %q", name)
 		}
 	}
-	if len(schema.Properties) != 9 || len(schema.Required) != 0 {
+	if len(schema.Properties) != 10 || len(schema.Required) != 0 {
 		t.Fatalf("input schema: %s", schemaJSON)
 	}
 
 	for _, query := range []research.Query{
-		{Question: "Where is the price computed?", Ref: "refs/heads/topic", Shown: source.ShownLines{"pkg/price.go": {{Start: 3, End: 5}}}},
+		{Question: "Where is the price computed?", Worktree: true, Shown: source.ShownLines{"pkg/price.go": {{Start: 3, End: 5}}}},
 		{Symbols: []string{"Price"}, Paths: []string{"pkg/price.go"}, Relation: "calls", Direction: "incoming", Local: true, Revision: "abc123"},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: query})
@@ -103,7 +104,10 @@ func TestResearchCode(t *testing.T) {
 		if err := json.Unmarshal(got, &actual); err != nil {
 			t.Fatal(err)
 		}
-		const want = `{"graph":{"status":"exact","revision":"abc123"},"semantic":{"status":"unavailable","reason":"local"},"hits":[{"path":"pkg/total.go","line":12,"symbol":"Total","revision":"abc123","reasons":[{"source":"graph","kind":"calls","from":{"path":"pkg/total.go","symbol":"Total","line":12},"to":{"path":"pkg/price.go","symbol":"Price","line":3},"call_line":14}]}]}`
+		want := `{"graph":{"status":"exact","revision":"abc123"},"semantic":{"status":"unavailable","reason":"local"},"hits":[{"path":"pkg/total.go","line":12,"symbol":"Total","revision":"abc123","reasons":[{"source":"graph","kind":"calls","from":{"path":"pkg/total.go","symbol":"Total","line":12},"to":{"path":"pkg/price.go","symbol":"Price","line":3},"call_line":14}]}]}`
+		if query.Worktree {
+			want = strings.Replace(want, `"revision":"abc123","reasons"`, `"revision":"abc123","worktree":true,"reasons"`, 1)
+		}
 		if err := json.Unmarshal([]byte(want), &expected); err != nil {
 			t.Fatal(err)
 		}
