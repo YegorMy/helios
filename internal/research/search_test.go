@@ -167,6 +167,22 @@ func TestSemanticCallers(t *testing.T) {
 }
 
 func TestSearchDefinitionsAndCalls(t *testing.T) {
+	for _, tc := range []struct {
+		question string
+		graph    *graph.Graph
+		want     map[string]bool
+	}{
+		{"Worker", nil, map[string]bool{"worker": true}},
+		{"Where is Worker used?", nil, map[string]bool{}},
+		{"Where is Price used?", fixture(), map[string]bool{"price": true}},
+		{"price.go", fixture(), map[string]bool{}},
+		{"worker.go", &graph.Graph{Nodes: []graph.Node{{Name: "Go"}}}, map[string]bool{}},
+		{"123", nil, map[string]bool{}},
+	} {
+		if got := questionNames(tc.question, tc.graph); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("questionNames(%q)=%v, want %v", tc.question, got, tc.want)
+		}
+	}
 	for _, question := range []string{"Найди, где определена Price.", "Where is pkg.Price defined?"} {
 		t.Run(question, func(t *testing.T) {
 			r := search(t, Query{Question: question})
@@ -317,6 +333,23 @@ func TestCoverageAndValidation(t *testing.T) {
 }
 
 func TestFirstScreenLimitsAndOrder(t *testing.T) {
+	mentions := make(map[End]*candidate)
+	for i := 0; i < 8; i++ {
+		addCandidate(mentions, revision, End{Path: fmt.Sprintf("mention%d.go", i), Line: 1}, 0, 3, Reason{Source: "patch", Kind: "mention"})
+	}
+	addCandidate(mentions, revision, End{Path: "definition.go", Symbol: "Price", Line: 1}, 0, 3, Reason{Source: "graph", Kind: "definition"})
+	addCandidate(mentions, revision, End{Path: "call.go", Symbol: "Caller", Line: 1}, 0, 0, Reason{Source: "graph", Kind: "calls", To: &End{Symbol: "Price"}})
+	addCandidate(mentions, revision, End{Path: "similar.go", Line: 1}, 0, 0, Reason{Source: "semantic", Kind: "similarity"})
+	selected := firstScreen(nil, mentions, true, questionWords("Price"))
+	counts := make(map[string]int)
+	for _, hit := range selected {
+		for _, reason := range hit.Reasons {
+			counts[reason.Kind]++
+		}
+	}
+	if counts["mention"] != 2 || counts["definition"] != 1 || counts["calls"] != 1 || counts["similarity"] != 1 {
+		t.Fatalf("reserved hits: %+v", selected)
+	}
 	g := &graph.Graph{}
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})

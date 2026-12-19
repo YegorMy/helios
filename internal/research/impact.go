@@ -80,14 +80,34 @@ func addNameCandidates(groups map[End]*candidate, sha string, changes []source.F
 	for _, change := range changes {
 		for _, hunk := range change.Hunks {
 			for i, line := range hunk.After.Lines {
-				words := strings.FieldsFunc(line, func(r rune) bool {
-					return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$'
-				})
+				words := nameWords(line)
 				for _, word := range words {
 					if end, ok := names[word]; ok && end.Line > 0 {
 						from := End{Path: change.Path, Line: hunk.After.Start + i}
 						addCandidate(groups, sha, end, 0, 3, Reason{Source: "patch", Kind: "name", From: &from})
 						delete(names, word)
+					}
+				}
+			}
+		}
+	}
+}
+
+func nameWords(line string) []string {
+	return strings.FieldsFunc(line, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$'
+	})
+}
+
+func addMentionCandidates(groups map[End]*candidate, sha string, changes []source.FileDiff, names map[string]bool) {
+	for _, change := range changes {
+		for _, hunk := range change.Hunks {
+			for i, line := range hunk.After.Lines {
+				for _, word := range nameWords(line) {
+					if names[strings.ToLower(word)] {
+						addCandidate(groups, sha, End{Path: change.Path, Line: hunk.After.Start + i}, 0, 3,
+							Reason{Source: "patch", Kind: "mention"})
+						break
 					}
 				}
 			}
