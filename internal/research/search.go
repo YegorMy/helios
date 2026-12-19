@@ -134,7 +134,7 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			if n.Type == "file" {
 				kind = "file"
 			}
-			addGraphCandidate(groups, sha, n, rank, Reason{Source: "graph", Kind: kind})
+			addCandidate(groups, sha, address(n), 0, rank, Reason{Source: "graph", Kind: kind})
 		}
 	} else {
 		if q.Relation == "imports" || q.Relation == "imports_via_reexport" {
@@ -168,11 +168,10 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 	return groups, semanticQuestion
 }
 
-func addGraphCandidate(groups map[End]*candidate, sha string, node graph.Node, rank int, reason Reason) {
-	end := address(node)
+func addCandidate(groups map[End]*candidate, sha string, end End, endLine, rank int, reason Reason) {
 	c := groups[end]
 	if c == nil {
-		c = &candidate{hit: Hit{Path: end.Path, Line: end.Line, Symbol: end.Symbol, Revision: sha}}
+		c = &candidate{hit: Hit{Path: end.Path, Line: end.Line, EndLine: endLine, Symbol: end.Symbol, Revision: sha}}
 		groups[end] = c
 	}
 	if rank > c.rank {
@@ -182,7 +181,7 @@ func addGraphCandidate(groups map[End]*candidate, sha string, node graph.Node, r
 }
 
 func addGraphEdge(groups map[End]*candidate, sha string, g *graph.Graph, e graph.Edge, neighbor, rank int) {
-	addGraphCandidate(groups, sha, g.Nodes[neighbor], rank, graphEdgeReason(g, e))
+	addCandidate(groups, sha, address(g.Nodes[neighbor]), 0, rank, graphEdgeReason(g, e))
 }
 
 func graphEdgeReason(g *graph.Graph, e graph.Edge) Reason {
