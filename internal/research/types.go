@@ -45,6 +45,7 @@ type Reason struct {
 	From     *End   `json:"from,omitempty"`
 	To       *End   `json:"to,omitempty"`
 	CallLine int    `json:"call_line,omitempty"`
+	Change   string `json:"change,omitempty"`
 }
 
 type End struct {

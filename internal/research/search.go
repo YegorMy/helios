@@ -182,8 +182,12 @@ func addGraphCandidate(groups map[End]*candidate, sha string, node graph.Node, r
 }
 
 func addGraphEdge(groups map[End]*candidate, sha string, g *graph.Graph, e graph.Edge, neighbor, rank int) {
+	addGraphCandidate(groups, sha, g.Nodes[neighbor], rank, graphEdgeReason(g, e))
+}
+
+func graphEdgeReason(g *graph.Graph, e graph.Edge) Reason {
 	from, to := address(g.Nodes[e.From]), address(g.Nodes[e.To])
-	addGraphCandidate(groups, sha, g.Nodes[neighbor], rank, Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine})
+	return Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine}
 }
 
 func expandQuestion(question string, words []questionWord, names []string) string {
