@@ -1,0 +1,8 @@
+{
+  "name": "helios-code-chunk",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "code-chunk": "0.1.14"
+  }
+}

@@ -16,6 +16,7 @@ type Fragment struct {
 	Input     string
 	Language  string
 	Kind      string
+	Scope     string
 }
 
 type Occurrence struct {
@@ -26,6 +27,7 @@ type Occurrence struct {
 	Key       Key
 	Language  string
 	Kind      string
+	Scope     string
 }
 
 type Vector struct {
@@ -67,7 +69,7 @@ func Prepare(
 		key := documentKey(contract, fragment.Input)
 		result.Occurrences = append(result.Occurrences, Occurrence{
 			Path: fragment.Path, StartLine: fragment.StartLine, EndLine: fragment.EndLine,
-			Text: fragment.Text, Key: key, Language: fragment.Language, Kind: fragment.Kind,
+			Text: fragment.Text, Key: key, Language: fragment.Language, Kind: fragment.Kind, Scope: fragment.Scope,
 		})
 		if _, ok := seen[key]; !ok {
 			seen[key] = struct{}{}
