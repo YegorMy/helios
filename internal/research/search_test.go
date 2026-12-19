@@ -11,6 +11,7 @@ import (
 
 	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/semantic"
 )
 
 const revision = "0123456789abcdef0123456789abcdef01234567"
@@ -43,7 +44,50 @@ func fixture() *graph.Graph {
 
 func search(t *testing.T, q Query) Result {
 	t.Helper()
-	return Result{Hits: firstScreen(graphCandidates(q, revision, fixture()))}
+	return Result{Hits: firstScreen(graphHits(q, revision, fixture()))}
+}
+
+func graphHits(q Query, sha string, g *graph.Graph) map[End]*candidate {
+	groups, _ := graphCandidates(q, sha, g)
+	return groups
+}
+
+func TestSemanticQuestion(t *testing.T) {
+	g := fixture()
+	_, question := graphCandidates(Query{Question: "Price"}, revision, g)
+	if question != "Price Total" {
+		t.Fatalf("Price question=%q", question)
+	}
+	if _, got := graphCandidates(Query{Question: "Total"}, revision, g); got != "Total Other Price" {
+		t.Fatalf("Total question=%q", got)
+	}
+	if _, got := graphCandidates(Query{Question: "pkg/price.go"}, revision, g); got != "pkg/price.go" {
+		t.Fatalf("path question=%q", got)
+	}
+	if _, got := graphCandidates(Query{Question: "Price", Local: true}, revision, g); got != "Price" {
+		t.Fatalf("local question=%q", got)
+	}
+	ctx := context.Background()
+	local, err := semantic.NewLocalTerms(semantic.EmbedderOptions{Protocol: "local-terms-v1", Dimensions: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vector, err := local.Query(ctx, question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vectors, err := local.Embed(ctx, []string{"Total"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := semantic.Nearest(vector, 1, func(visit func(semantic.Occurrence, []float32) error) error {
+		return visit(semantic.Occurrence{Path: "notes.md", Text: "Total"}, vectors[0])
+	})
+	if err != nil || len(matches) != 1 || matches[0].Occurrence.Text != "Total" {
+		t.Fatalf("matches=%+v err=%v", matches, err)
+	}
+
+	t.Logf("Price -> %q; nearest: %s", question, matches[0].Occurrence.Text)
 }
 
 func TestSearchDefinitionsAndCalls(t *testing.T) {
@@ -99,9 +143,9 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
-			result := Result{Hits: firstScreen(graphCandidates(Query{Question: tc.question}, revision, g))}
+			hits := firstScreen(graphHits(Query{Question: tc.question}, revision, g))
 			var got []End
-			for _, hit := range result.Hits {
+			for _, hit := range hits {
 				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
 			}
 			if !reflect.DeepEqual(got, tc.want) {
@@ -199,14 +243,14 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})
 	}
-	hits := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	hits := firstScreen(graphHits(Query{Symbols: []string{"Price"}}, revision, g))
 	if len(hits) != 6 || hits[0].Path != "путь/00.go" || hits[5].Path != "путь/05.go" {
 		t.Fatalf("%+v", hits)
 	}
 	for i, j := 0, len(g.Nodes)-1; i < j; i, j = i+1, j-1 {
 		g.Nodes[i], g.Nodes[j] = g.Nodes[j], g.Nodes[i]
 	}
-	again := firstScreen(graphCandidates(Query{Symbols: []string{"Price"}}, revision, g))
+	again := firstScreen(graphHits(Query{Symbols: []string{"Price"}}, revision, g))
 	if !reflect.DeepEqual(hits, again) {
 		t.Fatalf("order changed: %+v", again)
 	}
@@ -219,7 +263,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 1, To: 0, Kind: "calls", CallLine: i + 3})
 	}
-	hits = firstScreen(graphCandidates(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g))
+	hits = firstScreen(graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g))
 	data, _ := json.Marshal(hits)
 	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
 		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))

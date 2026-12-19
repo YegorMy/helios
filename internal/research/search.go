@@ -39,11 +39,11 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	}
 	g, graphErr := store.ReadGraph(sha)
 	result := Result{
-		Graph:    Coverage{Status: "exact", Revision: sha},
-		Semantic: Coverage{Status: "unavailable", Reason: "not_configured"},
-		Hits:     []Hit{},
+		Graph: Coverage{Status: "exact", Revision: sha},
+		Hits:  []Hit{},
 	}
 	groups := make(map[End]*candidate)
+	semanticQuestion := q.Question
 	if graphErr != nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = graphErr.Error()
@@ -51,9 +51,9 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = "not_indexed"
 	} else {
-		groups = graphCandidates(q, sha, g)
+		groups, semanticQuestion = graphCandidates(q, sha, g)
 	}
-	result.Semantic, err = semanticCandidates(ctx, q, store, sha, groups)
+	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, sha, groups)
 	if err != nil {
 		return Result{}, err
 	}
@@ -61,14 +61,19 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	return result, nil
 }
 
-func graphCandidates(q Query, sha string, g *graph.Graph) map[End]*candidate {
+func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, string) {
 	words := questionWords(q.Question, g)
 	anchors := make(map[int]int)
+	exact := make(map[int]bool)
 	for i, n := range g.Nodes {
 		if rank := match(n, q, words); rank > 0 {
 			anchors[i] = rank
+			if !q.Local && q.Relation == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 && exactName(n.Name, words) {
+				exact[i] = true
+			}
 		}
 	}
+	semanticQuestion := expandQuestion(q.Question, words, exact, g)
 	groups := make(map[End]*candidate)
 	add := func(node graph.Node, rank int, reason Reason) {
 		end := address(node)
@@ -121,7 +126,39 @@ func graphCandidates(q Query, sha string, g *graph.Graph) map[End]*candidate {
 			}
 		}
 	}
-	return groups
+	return groups, semanticQuestion
+}
+
+func expandQuestion(question string, words []questionWord, exact map[int]bool, g *graph.Graph) string {
+	if len(exact) == 0 {
+		return question
+	}
+	var names []string
+	for _, e := range g.Edges {
+		if e.Kind != "calls" {
+			continue
+		}
+		if exact[e.From] {
+			names = append(names, g.Nodes[e.To].Name)
+		}
+		if exact[e.To] {
+			names = append(names, g.Nodes[e.From].Name)
+		}
+	}
+	sort.Strings(names)
+	seen := make(map[string]bool)
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if name == "" || seen[key] || exactName(name, words) {
+			continue
+		}
+		seen[key] = true
+		question += " " + name
+		if len(seen) == 6 {
+			break
+		}
+	}
+	return question
 }
 
 func address(n graph.Node) End {
@@ -136,9 +173,12 @@ func match(n graph.Node, q Query, words []questionWord) int {
 		return 1
 	}
 	name, path := strings.ToLower(n.Name), strings.ToLower(n.File)
+	if exactName(n.Name, words) {
+		return 3
+	}
 	rank := 0
 	for _, word := range words {
-		if word.full == name && name != "" || word.full == path && path != "" || word.short == name && name != "" {
+		if word.full == path && path != "" {
 			return 3
 		}
 		if utf8.RuneCountInString(word.full) >= 2 {
@@ -150,6 +190,19 @@ func match(n graph.Node, q Query, words []questionWord) int {
 		}
 	}
 	return rank
+}
+
+func exactName(name string, words []questionWord) bool {
+	name = strings.ToLower(name)
+	if name == "" {
+		return false
+	}
+	for _, word := range words {
+		if word.full == name || word.short == name {
+			return true
+		}
+	}
+	return false
 }
 
 type questionWord struct {
