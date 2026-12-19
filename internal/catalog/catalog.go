@@ -612,6 +612,21 @@ func (c *Catalog) requireView(ctx context.Context, familyID, name string) error 
 	return c.db.QueryRowContext(ctx, `SELECT 1 FROM views WHERE family = ? AND name = ?`, familyID, name).Scan(&exists)
 }
 
+// FileDigest returns the visible digest for one path in a known view.
+func (c *Catalog) FileDigest(ctx context.Context, familyID, name, path string) (string, bool, error) {
+	var digest sql.NullString
+	err := c.db.QueryRowContext(ctx, `SELECT digest FROM files
+WHERE family = ?1 AND path = ?3 AND view IN (?2, '')
+ORDER BY view = ?2 DESC LIMIT 1`, familyID, name, path).Scan(&digest)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return digest.String, digest.Valid, nil
+}
+
 // Files returns the visible files in path order.
 func (c *Catalog) Files(ctx context.Context, familyID, name string) ([]File, error) {
 	if err := c.requireView(ctx, familyID, name); err != nil {
