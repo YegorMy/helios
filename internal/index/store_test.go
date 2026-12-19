@@ -67,7 +67,7 @@ case "$3" in
     ;;
   query_graph)
     case "$*" in
-      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function"]],"has_more":false}' ;;
+      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function","8"]],"has_more":false}' ;;
       *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["app.go"]],"has_more":false}' ;;
       *) printf '%s\n' '{"rows":[],"has_more":false}' ;;
     esac
@@ -148,7 +148,7 @@ esac
 	want := &graph.Graph{
 		Nodes: []graph.Node{
 			{File: "web/app.go", Type: "file"},
-			{File: "web/app.go", Name: "Run", Type: "function", Line: 3},
+			{File: "web/app.go", Name: "Run", Type: "function", Line: 3, EndLine: 8},
 		},
 		Edges: []graph.Edge{{From: 0, To: 1, Kind: "contains"}},
 	}

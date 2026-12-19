@@ -13,7 +13,34 @@ type edgeGroup struct {
 func groupEdge(g *graph.Graph, edge graph.Edge) edgeGroup {
 	from, to := g.Nodes[edge.From], g.Nodes[edge.To]
 	from.Line, to.Line = 0, 0
+	from.EndLine, to.EndLine = 0, 0
 	return edgeGroup{kind: edge.Kind, from: from, to: to}
+}
+
+func affectedCallers(g *graph.Graph, changed source.ShownLines) []Reason {
+	affected := make(map[int]bool)
+	for i, node := range g.Nodes {
+		if node.Line == 0 {
+			continue
+		}
+		end := node.EndLine
+		if end == 0 {
+			end = node.Line
+		}
+		if changed.Intersects(node.File, source.LineRange{Start: node.Line, End: end}) {
+			affected[i] = true
+		}
+	}
+	var reasons []Reason
+	for _, edge := range g.Edges {
+		if edge.Kind != "calls" || !affected[edge.To] || edge.CallLine == 0 {
+			continue
+		}
+		if !changed.Intersects(g.Nodes[edge.From].File, source.LineRange{Start: edge.CallLine, End: edge.CallLine}) {
+			reasons = append(reasons, graphEdgeReason(g, edge))
+		}
+	}
+	return reasons
 }
 
 func edgeChanges(before, after *graph.Graph, changes []source.FileDiff) ([]Reason, []Reason) {
@@ -70,6 +97,7 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 
 	afterNodes := make(map[graph.Node]int, len(after.Nodes))
 	for i, node := range after.Nodes {
+		node.EndLine = 0
 		afterNodes[node] = i
 	}
 	nodes := make([]int, len(before.Nodes))
@@ -80,6 +108,7 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 			continue
 		}
 		node.Line = line
+		node.EndLine = 0
 		if index, found := afterNodes[node]; found {
 			nodes[i] = index
 		}
