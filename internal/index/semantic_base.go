@@ -56,18 +56,18 @@ func (s Store) AdvanceSemanticBase(ctx context.Context, c *catalog.Catalog, revi
 
 func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
 	input := semanticInput{ctx: ctx, module: module, profile: profile}
-	address, delta, create, err := s.CaptureWorktree(ctx, c, profile.Contract, input.receive)
+	capture, err := s.CaptureWorktree(ctx, c, profile.Contract, input.receive)
 	if err = input.close(err); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	result, build, err := embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
+	result, build, err := embedSemantic(ctx, c, capture.Delta.View, input.fragments, profile, embed)
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	if err := publishNamed(ctx, c, address.String(), owner, create, delta, result); err != nil {
+	if err := publishNamed(ctx, c, capture.Address.String(), owner, capture.Create, capture.Delta, result); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	return address, build, nil
+	return capture.Address, build, nil
 }
 
 func (s Store) UpdateSemanticCommit(ctx context.Context, c *catalog.Catalog, commit, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
