@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path"
@@ -19,7 +20,9 @@ type SemanticBuild struct {
 	EstimatedTokens int
 }
 
-func (s Store) BuildSemanticBase(ctx context.Context, c *catalog.Catalog, revision, module string, profile semantic.Profile, embed func(context.Context, []string) ([][]float32, error)) (SemanticBuild, error) {
+type EmbedFunc func(context.Context, []string) ([][]float32, error)
+
+func (s Store) BuildSemanticBase(ctx context.Context, c *catalog.Catalog, revision, module string, profile semantic.Profile, embed EmbedFunc) (SemanticBuild, error) {
 	input := semanticInput{ctx: ctx, module: module, profile: profile}
 	base, err := s.CaptureBase(ctx, revision, profile.Contract, input.receive)
 	if err = input.close(err); err != nil {
@@ -35,7 +38,7 @@ func (s Store) BuildSemanticBase(ctx context.Context, c *catalog.Catalog, revisi
 	return build, nil
 }
 
-func (s Store) AdvanceSemanticBase(ctx context.Context, c *catalog.Catalog, revision, module string, profile semantic.Profile, embed func(context.Context, []string) ([][]float32, error)) (SemanticBuild, error) {
+func (s Store) AdvanceSemanticBase(ctx context.Context, c *catalog.Catalog, revision, module string, profile semantic.Profile, embed EmbedFunc) (SemanticBuild, error) {
 	input := semanticInput{ctx: ctx, module: module, profile: profile}
 	delta, err := s.CaptureDelta(ctx, c, profile.Contract, "", revision, input.receive)
 	if err = input.close(err); err != nil {
@@ -51,7 +54,7 @@ func (s Store) AdvanceSemanticBase(ctx context.Context, c *catalog.Catalog, revi
 	return build, nil
 }
 
-func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, owner, module string, profile semantic.Profile, embed func(context.Context, []string) ([][]float32, error)) (source.Address, SemanticBuild, error) {
+func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
 	input := semanticInput{ctx: ctx, module: module, profile: profile}
 	address, delta, create, err := s.CaptureWorktree(ctx, c, profile.Contract, input.receive)
 	if err = input.close(err); err != nil {
@@ -61,18 +64,60 @@ func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, o
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	if create {
-		err = c.SaveDelta(ctx, address.String(), catalog.Retention{Owner: &owner}, delta, result)
-	} else {
-		err = c.AdvanceDelta(ctx, address.String(), delta.View, delta.Changes, result)
-		if err == nil {
-			err = c.AddOwner(ctx, delta.FamilyID, address.String(), owner)
-		}
-	}
-	if err != nil {
+	if err := publishNamed(ctx, c, address.String(), owner, create, delta, result); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
 	return address, build, nil
+}
+
+func (s Store) UpdateSemanticCommit(ctx context.Context, c *catalog.Catalog, commit, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
+	address, sha, err := source.ResolveCommitSource(ctx, s.Repo, commit)
+	if err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	return s.updateSemanticCommitSource(ctx, c, address, sha, owner, module, profile, embed)
+}
+
+func (s Store) UpdateSemanticRef(ctx context.Context, c *catalog.Catalog, ref, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
+	address, sha, err := source.ResolveRefSource(ctx, s.Repo, ref)
+	if err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	return s.updateSemanticCommitSource(ctx, c, address, sha, owner, module, profile, embed)
+}
+
+func (s Store) updateSemanticCommitSource(ctx context.Context, c *catalog.Catalog, address source.Address, sha, owner, module string, profile semantic.Profile, embed EmbedFunc) (source.Address, SemanticBuild, error) {
+	name := address.String()
+	_, err := c.View(ctx, profile.Contract, name)
+	create := errors.Is(err, sql.ErrNoRows)
+	if create {
+		name = ""
+	} else if err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	input := semanticInput{ctx: ctx, module: module, profile: profile}
+	delta, err := s.CaptureDelta(ctx, c, profile.Contract, name, sha, input.receive)
+	if err = input.close(err); err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	result, build, err := embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
+	if err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	if err := publishNamed(ctx, c, address.String(), owner, create, delta, result); err != nil {
+		return source.Address{}, SemanticBuild{}, err
+	}
+	return address, build, nil
+}
+
+func publishNamed(ctx context.Context, c *catalog.Catalog, name, owner string, create bool, delta catalog.Delta, result semantic.Result) error {
+	if create {
+		return c.SaveDelta(ctx, name, catalog.Retention{Owner: &owner}, delta, result)
+	}
+	if err := c.AdvanceDelta(ctx, name, delta.View, delta.Changes, result); err != nil {
+		return err
+	}
+	return c.AddOwner(ctx, delta.FamilyID, name, owner)
 }
 
 type semanticInput struct {
@@ -114,7 +159,7 @@ func (in *semanticInput) close(err error) error {
 	return err
 }
 
-func embedSemantic(ctx context.Context, c *catalog.Catalog, view catalog.View, fragments []semantic.Fragment, profile semantic.Profile, embed func(context.Context, []string) ([][]float32, error)) (semantic.Result, SemanticBuild, error) {
+func embedSemantic(ctx context.Context, c *catalog.Catalog, view catalog.View, fragments []semantic.Fragment, profile semantic.Profile, embed EmbedFunc) (semantic.Result, SemanticBuild, error) {
 	plan, err := semantic.Prepare(ctx, view.FamilyID, fragments, func(ctx context.Context, keys []semantic.Key) (map[semantic.Key]struct{}, error) {
 		return c.Find(ctx, view.FamilyID, keys)
 	}, profile.Contract.CharsPerToken)
