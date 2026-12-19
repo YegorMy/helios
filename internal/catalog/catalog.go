@@ -55,11 +55,14 @@ type Retention struct {
 	CacheAt *time.Time
 }
 
-type ExpiredCache struct {
-	FamilyID    string
-	Name        string
-	UsedAt      time.Time
-	DeletesView bool
+type MaintenanceView struct {
+	FamilyID     string
+	Name         string
+	Version      string
+	Owners       []string
+	CacheAt      *time.Time
+	CacheExpired bool
+	Occurrences  int64
 }
 
 func connect(path string) (*Catalog, error) {
@@ -246,27 +249,43 @@ ON CONFLICT (family, view) DO UPDATE SET used_seconds = excluded.used_seconds, u
 	return err
 }
 
-// ExpiredCaches lists cache entries at or before the supplied boundary.
-func (c *Catalog) ExpiredCaches(ctx context.Context, boundary time.Time) ([]ExpiredCache, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT c.family, c.view, c.used_seconds, c.used_nanos,
-NOT EXISTS (SELECT 1 FROM view_owners o WHERE o.family = c.family AND o.view = c.view)
-FROM view_cache c WHERE (c.used_seconds, c.used_nanos) <= (?, ?) ORDER BY c.family, c.view`,
+// Maintenance lists all views and their retention and physical occurrence counts.
+func (c *Catalog) Maintenance(ctx context.Context, boundary time.Time) ([]MaintenanceView, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT v.family, v.name, v.version, c.used_seconds, c.used_nanos,
+ COALESCE((c.used_seconds, c.used_nanos) <= (?, ?), 0), COALESCE(n.count, 0), o.owner
+FROM views v
+LEFT JOIN view_cache c ON c.family = v.family AND c.view = v.name
+LEFT JOIN (SELECT family, view, count(*) AS count FROM occurrences GROUP BY family, view) n
+ ON n.family = v.family AND n.view = v.name
+LEFT JOIN view_owners o ON o.family = v.family AND o.view = v.name
+ORDER BY v.family, v.name, o.owner`,
 		boundary.Unix(), boundary.Nanosecond())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var expired []ExpiredCache
+	var views []MaintenanceView
 	for rows.Next() {
-		var entry ExpiredCache
-		var seconds, nanos int64
-		if err := rows.Scan(&entry.FamilyID, &entry.Name, &seconds, &nanos, &entry.DeletesView); err != nil {
+		var entry MaintenanceView
+		var seconds, nanos sql.NullInt64
+		var owner sql.NullString
+		if err := rows.Scan(&entry.FamilyID, &entry.Name, &entry.Version, &seconds, &nanos,
+			&entry.CacheExpired, &entry.Occurrences, &owner); err != nil {
 			return nil, err
 		}
-		entry.UsedAt = time.Unix(seconds, nanos).UTC()
-		expired = append(expired, entry)
+		if len(views) == 0 || views[len(views)-1].FamilyID != entry.FamilyID || views[len(views)-1].Name != entry.Name {
+			if seconds.Valid {
+				usedAt := time.Unix(seconds.Int64, nanos.Int64).UTC()
+				entry.CacheAt = &usedAt
+			}
+			views = append(views, entry)
+		}
+		if owner.Valid {
+			last := &views[len(views)-1]
+			last.Owners = append(last.Owners, owner.String)
+		}
 	}
-	return expired, rows.Err()
+	return views, rows.Err()
 }
 
 // RemoveCache removes only the cache basis for a named view.
