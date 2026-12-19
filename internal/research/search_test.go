@@ -286,4 +286,37 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
 		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))
 	}
+
+	g = fixture()
+	g.Nodes = append(g.Nodes, graph.Node{File: "third/price.go", Name: "Price", Type: "function", Line: 5})
+	for i := 0; i < 100; i++ {
+		g.Edges = append(g.Edges, graph.Edge{From: 5, To: 3, Kind: "calls", CallLine: i + 20})
+	}
+	groups, _ := graphCandidates(Query{Question: "Price"}, revision, g)
+	addSemanticMatches(groups, revision, []semantic.Match{{
+		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 4, EndLine: 6},
+		Score:      0.9,
+	}}, g)
+	hits = firstScreen(groups)
+	data, _ = json.Marshal(hits)
+	want := []End{
+		{Path: "other/price.go", Symbol: "Price", Line: 7},
+		{Path: "pkg/price.go", Symbol: "Price", Line: 3},
+		{Path: "third/price.go", Symbol: "Price", Line: 5},
+		{Path: "pkg/price.go", Symbol: "PriceExtra", Line: 20},
+		{Path: "notes.md", Line: 4},
+		{Path: "pkg/total.go", Symbol: "Total", Line: 10},
+	}
+	var got []End
+	for _, hit := range hits {
+		got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
+		if len(hit.Reasons) == 0 {
+			t.Fatalf("address without reason: %+v", hit)
+		}
+	}
+	if !reflect.DeepEqual(got, want) || hits[4].Reasons[0].Kind != "similarity" ||
+		hits[5].Reasons[0].Kind != "calls" || utf8.RuneCount(data) > 3000 || len(hits[5].Reasons) >= 102 {
+		t.Fatalf("hits %+v, chars %d", hits, utf8.RuneCount(data))
+	}
+	t.Logf("mixed hits: %+v; chars: %d", got, utf8.RuneCount(data))
 }

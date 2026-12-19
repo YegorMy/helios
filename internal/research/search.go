@@ -276,35 +276,105 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		}
 		return a.hit.Symbol < b.hit.Symbol
 	})
-	hits := []Hit{}
 	for _, c := range candidates {
-		if len(hits) == 6 {
-			break
-		}
 		sort.Slice(c.reasons, func(i, j int) bool {
 			return reasonKey(c.reasons[i]) < reasonKey(c.reasons[j])
 		})
-		hit := c.hit
-		hit.Reasons = []Reason{}
-		last := ""
-		for _, reason := range c.reasons {
-			key := reasonKey(reason)
-			if key == last {
-				continue
-			}
-			last = key
-			hit.Reasons = append(hit.Reasons, reason)
-			trial := append(hits, hit)
-			data, _ := json.Marshal(trial)
-			if utf8.RuneCount(data) > 3000 {
-				hit.Reasons = hit.Reasons[:len(hit.Reasons)-1]
+	}
+
+	selected := make([]Hit, len(candidates))
+	count := 0
+	hits := func() []Hit {
+		result := []Hit{}
+		for _, hit := range selected {
+			if len(hit.Reasons) > 0 {
+				result = append(result, hit)
 			}
 		}
-		if len(hit.Reasons) > 0 {
-			hits = append(hits, hit)
+		return result
+	}
+	add := func(i int, reason Reason) bool {
+		hit := &selected[i]
+		for _, existing := range hit.Reasons {
+			if reasonKey(existing) == reasonKey(reason) {
+				return true
+			}
+		}
+		newHit := len(hit.Reasons) == 0
+		if newHit {
+			if count == 6 {
+				return false
+			}
+			*hit = candidates[i].hit
+		}
+		hit.Reasons = append(hit.Reasons, reason)
+		data, _ := json.Marshal(hits())
+		if utf8.RuneCount(data) > 3000 {
+			hit.Reasons = hit.Reasons[:len(hit.Reasons)-1]
+			return false
+		}
+		if newHit {
+			count++
+		}
+		return true
+	}
+
+	for _, kind := range []string{"exact", "calls", "similarity"} {
+		found := false
+		for pass := 0; pass < 2 && !found; pass++ {
+			for i, c := range candidates {
+				if (len(selected[i].Reasons) > 0) != (pass == 0) {
+					continue
+				}
+				for _, reason := range c.reasons {
+					match := kind == "exact" && c.rank == 3 && reason.Source == "graph" && (reason.Kind == "definition" || reason.Kind == "file") ||
+						kind == "calls" && reason.Source == "graph" && reason.Kind == "calls" ||
+						kind == "similarity" && reason.Source == "semantic" && reason.Kind == "similarity"
+					if match && add(i, reason) {
+						found = true
+						break
+					}
+				}
+				if found {
+					break
+				}
+			}
 		}
 	}
-	return hits
+	for i, c := range candidates {
+		if len(selected[i].Reasons) == 0 {
+			for _, reason := range c.reasons {
+				if add(i, reason) {
+					break
+				}
+			}
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		for i, c := range candidates {
+			if len(selected[i].Reasons) == 0 {
+				continue
+			}
+			for _, reason := range c.reasons {
+				sameKind := false
+				for _, existing := range selected[i].Reasons {
+					if existing.Source == reason.Source && existing.Kind == reason.Kind {
+						sameKind = true
+						break
+					}
+				}
+				if (pass == 0) != sameKind {
+					add(i, reason)
+				}
+			}
+		}
+	}
+	for i := range selected {
+		sort.Slice(selected[i].Reasons, func(a, b int) bool {
+			return reasonKey(selected[i].Reasons[a]) < reasonKey(selected[i].Reasons[b])
+		})
+	}
+	return hits()
 }
 
 func reasonKey(reason Reason) string {
