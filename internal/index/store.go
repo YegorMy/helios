@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/YegorMy/helios/internal/graph"
+	"github.com/YegorMy/helios/internal/semantic"
 	"github.com/YegorMy/helios/internal/source"
 )
 
@@ -21,6 +22,7 @@ type Store struct {
 	source.Selection
 	Repo, Dir string
 	common    string
+	semantic  json.RawMessage
 }
 
 func ConfigPath(ctx context.Context, repo string) (string, error) {
@@ -53,6 +55,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 		SourceRoot   *string         `json:"source_root"`
 		Exclude      []string        `json:"exclude"`
 		MaxFileBytes json.RawMessage `json:"max_file_bytes"`
+		Semantic     json.RawMessage `json:"semantic"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -92,7 +95,18 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("cache directory: %w", err)
 	}
-	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common}, nil
+	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, semantic: config.Semantic}, nil
+}
+
+func (s Store) SemanticProfile() (*semantic.Profile, error) {
+	if s.semantic == nil {
+		return nil, nil
+	}
+	profile, err := semantic.ParseProfile(s.semantic)
+	if err != nil {
+		return nil, fmt.Errorf("semantic profile: %w", err)
+	}
+	return &profile, nil
 }
 
 func commonDir(ctx context.Context, repo string) (string, error) {
