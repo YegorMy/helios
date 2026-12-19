@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 )
 
 type Key [sha256.Size]byte
@@ -41,6 +42,24 @@ type Result struct {
 	Found       int
 }
 
+type plannedInput struct {
+	key    Key
+	input  string
+	tokens int
+}
+
+type Plan struct {
+	occurrences []Occurrence
+	found       int
+	tokens      int
+	missing     []plannedInput
+}
+
+func (p Plan) Occurrences() []Occurrence { return append([]Occurrence(nil), p.occurrences...) }
+func (p Plan) Found() int                { return p.found }
+func (p Plan) Missing() int              { return len(p.missing) }
+func (p Plan) EstimatedTokens() int      { return p.tokens }
+
 func documentKey(contract, input string) Key {
 	h := sha256.New()
 	for _, part := range []string{contract, "document", input} {
@@ -59,15 +78,15 @@ func Prepare(
 	contract string,
 	fragments []Fragment,
 	find func(context.Context, []Key) (map[Key]struct{}, error),
-	embed func(context.Context, []string) ([][]float32, error),
-) (Result, error) {
-	var result Result
+	charsPerToken int,
+) (Plan, error) {
+	var plan Plan
 	var keys []Key
 	var inputs []string
 	seen := make(map[Key]struct{}, len(fragments))
 	for _, fragment := range fragments {
 		key := documentKey(contract, fragment.Input)
-		result.Occurrences = append(result.Occurrences, Occurrence{
+		plan.occurrences = append(plan.occurrences, Occurrence{
 			Path: fragment.Path, StartLine: fragment.StartLine, EndLine: fragment.EndLine,
 			Text: fragment.Text, Key: key, Language: fragment.Language, Kind: fragment.Kind, Scope: fragment.Scope,
 		})
@@ -78,32 +97,66 @@ func Prepare(
 		}
 	}
 	if len(keys) == 0 {
-		return result, nil
+		return plan, nil
 	}
 
 	found, err := find(ctx, keys)
 	if err != nil {
-		return Result{}, err
+		return Plan{}, err
 	}
-	var missingKeys []Key
-	var missingInputs []string
 	for i, key := range keys {
 		if _, ok := found[key]; ok {
-			result.Found++
+			plan.found++
 		} else {
-			missingKeys = append(missingKeys, key)
-			missingInputs = append(missingInputs, inputs[i])
+			units := 0
+			for _, r := range inputs[i] {
+				units++
+				if r > 0xffff {
+					units++
+				}
+			}
+			tokens := units / charsPerToken
+			if units%charsPerToken != 0 {
+				tokens++
+			}
+			plan.tokens += tokens
+			plan.missing = append(plan.missing, plannedInput{key: key, input: inputs[i], tokens: tokens})
 		}
 	}
-	if len(missingInputs) == 0 {
-		return result, nil
+	return plan, nil
+}
+
+func (p Plan) Execute(
+	ctx context.Context,
+	limit, batchTarget int,
+	embed func(context.Context, []string) ([][]float32, error),
+) (Result, error) {
+	if p.tokens > limit {
+		return Result{}, fmt.Errorf("estimated tokens %d exceed limit %d", p.tokens, limit)
 	}
-	vectors, err := embed(ctx, missingInputs)
-	if err != nil {
-		return Result{}, err
-	}
-	for i, key := range missingKeys {
-		result.NewVectors = append(result.NewVectors, Vector{Key: key, Values: vectors[i]})
+	result := Result{Occurrences: p.Occurrences(), Found: p.found}
+	for start := 0; start < len(p.missing); {
+		end, tokens := start, 0
+		for end < len(p.missing) {
+			next := p.missing[end].tokens
+			if end > start && next > batchTarget-tokens {
+				break
+			}
+			tokens += next
+			end++
+		}
+		inputs := make([]string, end-start)
+		for i := start; i < end; i++ {
+			inputs[i-start] = p.missing[i].input
+		}
+		vectors, err := embed(ctx, inputs)
+		if err != nil {
+			return Result{}, err
+		}
+		for i := start; i < end; i++ {
+			result.NewVectors = append(result.NewVectors, Vector{Key: p.missing[i].key, Values: vectors[i-start]})
+		}
+		start = end
 	}
 	return result, nil
 }

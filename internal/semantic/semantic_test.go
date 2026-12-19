@@ -4,8 +4,23 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func prepareAndExecute(
+	ctx context.Context,
+	contract string,
+	fragments []Fragment,
+	find func(context.Context, []Key) (map[Key]struct{}, error),
+	embed func(context.Context, []string) ([][]float32, error),
+) (Result, error) {
+	plan, err := Prepare(ctx, contract, fragments, find, 4)
+	if err != nil {
+		return Result{}, err
+	}
+	return plan.Execute(ctx, int(^uint(0)>>1), int(^uint(0)>>1), embed)
+}
 
 func TestPrepareReuse(t *testing.T) {
 	ctx := context.WithValue(context.Background(), contextKey{}, "project")
@@ -50,7 +65,7 @@ func TestPrepareReuse(t *testing.T) {
 		{Path: "b.md", StartLine: 4, EndLine: 5, Text: "body", Input: "context\nbody"},
 		{Path: "c.md", StartLine: 7, EndLine: 7, Text: "other", Input: "other"},
 	}
-	first, err := Prepare(ctx, "contract-1", fragments, find, embed)
+	first, err := prepareAndExecute(ctx, "contract-1", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +88,7 @@ func TestPrepareReuse(t *testing.T) {
 
 	fragments[0].StartLine, fragments[0].EndLine = 20, 21
 	fragments[1].Path, fragments[1].StartLine, fragments[1].EndLine = "new.md", 30, 31
-	second, err := Prepare(ctx, "contract-1", fragments, find, embed)
+	second, err := prepareAndExecute(ctx, "contract-1", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +99,7 @@ func TestPrepareReuse(t *testing.T) {
 	}
 
 	fragments[0].Input = "changed context\nbody"
-	third, err := Prepare(ctx, "contract-1", fragments, find, embed)
+	third, err := prepareAndExecute(ctx, "contract-1", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +112,7 @@ func TestPrepareReuse(t *testing.T) {
 	}
 	store(third)
 
-	fourth, err := Prepare(ctx, "contract-2", fragments, find, embed)
+	fourth, err := prepareAndExecute(ctx, "contract-2", fragments, find, embed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,15 +143,103 @@ func TestPrepareErrorsAndEmpty(t *testing.T) {
 		t.Fatal("unexpected embed")
 		return nil, nil
 	}
-	if _, err := Prepare(context.Background(), "", fragment, findError, neverEmbed); !errors.Is(err, errFind) {
+	if _, err := prepareAndExecute(context.Background(), "", fragment, findError, neverEmbed); !errors.Is(err, errFind) {
 		t.Fatalf("find error: %v", err)
 	}
-	if _, err := Prepare(context.Background(), "", fragment, findNone, embedError); !errors.Is(err, errEmbed) {
+	if _, err := prepareAndExecute(context.Background(), "", fragment, findNone, embedError); !errors.Is(err, errEmbed) {
 		t.Fatalf("embed error: %v", err)
 	}
-	result, err := Prepare(context.Background(), "", nil, findError, neverEmbed)
+	result, err := prepareAndExecute(context.Background(), "", nil, findError, neverEmbed)
 	if err != nil || len(result.Occurrences) != 0 || len(result.NewVectors) != 0 || result.Found != 0 {
 		t.Fatalf("empty result: %#v, %v", result, err)
+	}
+}
+
+func TestPlanEstimateLimitAndBatches(t *testing.T) {
+	ctx := context.WithValue(context.Background(), contextKey{}, "plan")
+	fragments := []Fragment{
+		{Path: "known", Text: "known body", Input: "known input"},
+		{Path: "first", Text: "body one", Input: "abc😀"},
+		{Path: "duplicate", Text: "body two", Input: "abc😀"},
+		{Path: "second", Text: "another body", Input: "я"},
+		{Path: "third", Text: "last body", Input: "z"},
+	}
+	lookups := 0
+	find := func(got context.Context, keys []Key) (map[Key]struct{}, error) {
+		if got != ctx || len(keys) != 4 {
+			t.Fatalf("lookup context or keys: %v, %#v", got, keys)
+		}
+		lookups++
+		return map[Key]struct{}{keys[0]: {}}, nil
+	}
+	plan, err := Prepare(ctx, "contract", fragments, find, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Found() != 1 || plan.Missing() != 3 || plan.EstimatedTokens() != 4 {
+		t.Fatalf("plan: found %d, missing %d, tokens %d", plan.Found(), plan.Missing(), plan.EstimatedTokens())
+	}
+	occurrences := plan.Occurrences()
+	if len(occurrences) != 5 || occurrences[1].Key != occurrences[2].Key ||
+		occurrences[1].Text != "body one" || occurrences[2].Path != "duplicate" {
+		t.Fatalf("occurrences: %#v", occurrences)
+	}
+	fragments[1].Input = "changed after planning"
+	var sent [][]string
+	embed := func(got context.Context, inputs []string) ([][]float32, error) {
+		if got != ctx {
+			t.Fatal("embed received another context")
+		}
+		sent = append(sent, append([]string(nil), inputs...))
+		vectors := make([][]float32, len(inputs))
+		for i := range inputs {
+			vectors[i] = []float32{float32(len(sent)), float32(i)}
+		}
+		return vectors, nil
+	}
+	_, err = plan.Execute(ctx, 3, 2, embed)
+	if err == nil || !strings.Contains(err.Error(), "4") || !strings.Contains(err.Error(), "3") ||
+		strings.Contains(err.Error(), "abc") || len(sent) != 0 {
+		t.Fatalf("limit error: %v, sent: %#v", err, sent)
+	}
+	result, err := plan.Execute(ctx, 4, 2, embed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 || !reflect.DeepEqual(sent, [][]string{{"abc😀"}, {"я", "z"}}) ||
+		!reflect.DeepEqual(result.Occurrences, occurrences) || result.Found != 1 {
+		t.Fatalf("result: %#v, lookups: %d, sent: %#v", result, lookups, sent)
+	}
+	wantVectors := []Vector{
+		{Key: occurrences[1].Key, Values: []float32{1, 0}},
+		{Key: occurrences[3].Key, Values: []float32{2, 0}},
+		{Key: occurrences[4].Key, Values: []float32{2, 1}},
+	}
+	if !reflect.DeepEqual(result.NewVectors, wantVectors) {
+		t.Fatalf("vectors: %#v, want: %#v", result.NewVectors, wantVectors)
+	}
+}
+
+func TestPlanOversizedInputAndEmbedError(t *testing.T) {
+	ctx := context.Background()
+	fragments := []Fragment{{Input: "123456789"}, {Input: "x"}, {Input: "y"}, {Input: "z"}}
+	plan, err := Prepare(ctx, "contract", fragments, func(context.Context, []Key) (map[Key]struct{}, error) {
+		return nil, nil
+	}, 4)
+	if err != nil || plan.EstimatedTokens() != 6 {
+		t.Fatalf("plan: %#v, %v", plan, err)
+	}
+	errEmbed := errors.New("batch failed")
+	var sent [][]string
+	_, err = plan.Execute(ctx, 6, 2, func(_ context.Context, inputs []string) ([][]float32, error) {
+		sent = append(sent, append([]string(nil), inputs...))
+		if len(sent) == 2 {
+			return nil, errEmbed
+		}
+		return [][]float32{{1}}, nil
+	})
+	if !errors.Is(err, errEmbed) || !reflect.DeepEqual(sent, [][]string{{"123456789"}, {"x", "y"}}) {
+		t.Fatalf("error: %v, sent: %#v", err, sent)
 	}
 }
 
