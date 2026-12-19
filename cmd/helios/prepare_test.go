@@ -164,6 +164,33 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if !reflect.DeepEqual(result.Hits, want) {
 		t.Fatalf("hits: %+v, want %+v", result.Hits, want)
 	}
+	checkComparison := func(got research.Result, before string, hits []research.Hit) {
+		t.Helper()
+		beforeGraph := research.Coverage{Status: "unavailable", Revision: before, Reason: "not_indexed"}
+		if got.BeforeGraph == nil || *got.BeforeGraph != beforeGraph ||
+			got.Graph != (research.Coverage{Status: "unavailable", Revision: b, Reason: "not_indexed"}) ||
+			got.Semantic != (research.Coverage{Status: "exact", Revision: b}) {
+			t.Fatalf("comparison coverage: %+v", got)
+		}
+		byAddress := func(hits []research.Hit) map[string]research.Hit {
+			out := make(map[string]research.Hit)
+			for _, hit := range hits {
+				out[fmt.Sprintf("%s:%s:%d", hit.Revision, hit.Path, hit.Line)] = hit
+			}
+			return out
+		}
+		if len(got.Hits) != len(hits) || !reflect.DeepEqual(byAddress(got.Hits), byAddress(hits)) {
+			t.Fatalf("comparison hits: %+v, want %+v", got.Hits, hits)
+		}
+	}
+	gitModified := research.Reason{Source: "git", Kind: "modified"}
+	similarity := research.Reason{Source: "semantic", Kind: "similarity"}
+	comparison := query(`{"question":"new second first","before":"` + a + `","revision":"` + b + `"}`)
+	checkComparison(comparison, a, []research.Hit{
+		{Path: "a.md", Line: 2, EndLine: 2, Revision: a, Reasons: []research.Reason{gitModified}},
+		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{gitModified, similarity}},
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{similarity}},
+	})
 	shown := query(`{"question":"new second first","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
 	if shown.Graph != result.Graph || shown.Semantic != result.Semantic || !reflect.DeepEqual(shown.Hits, want[1:]) {
 		t.Fatalf("shown: %+v, want hits %+v", shown, want[1:])
@@ -187,6 +214,17 @@ func TestPrepareSemanticBase(t *testing.T) {
 	git("checkout", "-qb", "topic", b)
 	write("branch unique fragment\n")
 	c := commit("C")
+	reverse := query(`{"question":"new second first","before":"` + c + `","revision":"` + b + `"}`)
+	checkComparison(reverse, c, []research.Hit{
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{gitModified}},
+		{Path: "a.md", Line: 1, EndLine: 2, Revision: b, Reasons: []research.Reason{gitModified, similarity}},
+		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{similarity}},
+	})
+	reverseShown := query(`{"question":"new second first","before":"` + c + `","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
+	checkComparison(reverseShown, c, []research.Hit{
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{gitModified}},
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{similarity}},
+	})
 	embedder, err := semantic.NewLocalTerms(profile.Contract.Embedder)
 	if err != nil {
 		t.Fatal(err)

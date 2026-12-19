@@ -78,6 +78,14 @@ func TestImpactCandidates(t *testing.T) {
 		{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "app.js", Symbol: "run", Line: 6}, CallLine: 5, Change: "touched"},
 	}
 	checkReasons(right, render, wantRight)
+	_, semanticRight := impactCandidates(changes, &before, &after, "before-sha", "after-sha")
+	addSemanticMatches(semanticRight, "after-sha", []semantic.Match{
+		{Occurrence: semantic.Occurrence{Path: "lib.js", StartLine: 2, EndLine: 2}},
+		{Occurrence: semantic.Occurrence{Path: "app.js", StartLine: 6, EndLine: 6}},
+	}, &after)
+	wantSemanticRight := append(append([]Reason(nil), wantRight...),
+		Reason{Source: "graph", Kind: "calls", From: &End{Path: "client.js", Symbol: "render", Line: 3}, To: &End{Path: "app.js", Symbol: "run", Line: 6}, CallLine: 6})
+	checkReasons(semanticRight, render, wantSemanticRight)
 	checkReasons(left, End{Path: "app.js", Symbol: "run", Line: 5}, []Reason{
 		{Source: "graph", Kind: "calls", From: &End{Path: "app.js", Symbol: "run", Line: 5}, To: &End{Path: "app.js", Symbol: "format", Line: 2}, CallLine: 7, Change: "removed"},
 	})
