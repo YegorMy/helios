@@ -135,10 +135,10 @@ func TestImpactCandidates(t *testing.T) {
 		t.Fatalf("hits=%+v chars=%d git=%v similarity=%v reservedLeft=%v renders=%+v", hits, utf8.RuneCount(data), git, similarity, reservedLeft, renders)
 	}
 	for i, want := range []struct {
-		sha, change, target string
-		line                int
-	}{{"before-sha", "removed", "app.js", 4}, {"after-sha", "touched", "app.js", 5}} {
-		found, touched := false, false
+		sha     string
+		reasons []Reason
+	}{{"before-sha", wantLeft}, {"after-sha", wantRight}} {
+		found := [2]bool{}
 		for _, reason := range renders[i].Reasons {
 			allowed := allowedLeft
 			if i == 1 {
@@ -153,14 +153,13 @@ func TestImpactCandidates(t *testing.T) {
 			if !belongs {
 				t.Errorf("reason from wrong side: %+v", reason)
 			}
-			if reason.Kind == "calls" && reason.CallLine == want.line && reason.Change == want.change && reason.To != nil && reason.To.Path == want.target {
-				found = true
-			}
-			if reason.Kind == "calls" && reason.CallLine == 5 && reason.Change == "touched" && reason.To != nil && reason.To.Path == "app.js" && reason.To.Symbol == "run" {
-				touched = true
+			for j, expected := range want.reasons[:2] {
+				if reflect.DeepEqual(reason, expected) {
+					found[j] = true
+				}
 			}
 		}
-		if renders[i].Revision != want.sha || renders[i].Worktree || !found || i == 0 && !touched {
+		if renders[i].Revision != want.sha || renders[i].Worktree || !found[0] || !found[1] {
 			t.Errorf("render %d = %+v", i, renders[i])
 		}
 	}

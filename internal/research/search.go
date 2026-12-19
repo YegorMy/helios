@@ -317,10 +317,13 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 		}
 		return a.hit.Symbol < b.hit.Symbol
 	})
+	changedCall := func(r Reason) bool {
+		return r.Kind == "calls" && r.Change != ""
+	}
 	for _, c := range candidates {
 		sort.Slice(c.reasons, func(i, j int) bool {
-			a := c.reasons[i].Kind == "calls" && c.reasons[i].Change != ""
-			b := c.reasons[j].Kind == "calls" && c.reasons[j].Change != ""
+			a := changedCall(c.reasons[i])
+			b := changedCall(c.reasons[j])
 			if a != b {
 				return a
 			}
@@ -384,7 +387,7 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 		var calls [2]bool
 		for i, side := range []bool{true, false} {
 			calls[i] = reserve(func(c sidedCandidate, r Reason) bool {
-				return c.before == side && r.Kind == "calls" && r.Change != ""
+				return c.before == side && changedCall(r)
 			})
 		}
 		for i, side := range []bool{true, false} {
@@ -439,9 +442,13 @@ func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 			}
 		}
 	}
-	for _, i := range indices {
-		for _, reason := range candidates[i].reasons {
-			add(i, reason)
+	for _, changed := range []bool{true, false} {
+		for _, i := range indices {
+			for _, reason := range candidates[i].reasons {
+				if changedCall(reason) == changed {
+					add(i, reason)
+				}
+			}
 		}
 	}
 	for i := range selected {
