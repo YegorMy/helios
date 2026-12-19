@@ -54,6 +54,75 @@ func hasEdge(g Graph, e Edge) bool {
 	return false
 }
 
+func TestExcludePaths(t *testing.T) {
+	rows := fixtureRows(t)
+	var incoming row
+	if err := json.Unmarshal([]byte(`["src/b.ts","src/a.ts"]`), &incoming); err != nil {
+		t.Fatal(err)
+	}
+	rows["imports"] = append(rows["imports"], incoming)
+	g := normalize(rows, "web/")
+	b := nodeIndex(t, g, "web/src/b.ts", "")
+	a := nodeIndex(t, g, "web/src/a.ts", "")
+	if !hasEdge(g, Edge{From: b, To: a, Kind: "imports"}) {
+		t.Fatal("incoming import missing from fixture")
+	}
+
+	original := Graph{Nodes: append([]Node(nil), g.Nodes...), Edges: append([]Edge(nil), g.Edges...)}
+	g.ExcludePaths(nil)
+	g.ExcludePaths([]string{"src/a.ts"})
+	if !reflect.DeepEqual(g, original) {
+		t.Fatal("empty or nonmatching paths changed graph")
+	}
+	g.ExcludePaths([]string{"web/src/a.ts", "web/src/a.ts"})
+
+	var wantNodes []Node
+	var wantEdges []Edge
+	for _, node := range original.Nodes {
+		if node.File != "web/src/a.ts" {
+			wantNodes = append(wantNodes, node)
+		}
+	}
+	if !reflect.DeepEqual(g.Nodes, wantNodes) {
+		t.Fatalf("nodes = %+v, want %+v", g.Nodes, wantNodes)
+	}
+	for _, edge := range original.Edges {
+		from, to := original.Nodes[edge.From], original.Nodes[edge.To]
+		if from.File == "web/src/a.ts" || to.File == "web/src/a.ts" {
+			continue
+		}
+		edge.From = nodeIndex(t, g, from.File, from.Name)
+		edge.To = nodeIndex(t, g, to.File, to.Name)
+		wantEdges = append(wantEdges, edge)
+	}
+	if !reflect.DeepEqual(g.Edges, wantEdges) {
+		t.Fatalf("edges = %+v, want %+v", g.Edges, wantEdges)
+	}
+	counts := map[string]int{}
+	for _, node := range g.Nodes {
+		counts[node.Type]++
+	}
+	for _, edge := range g.Edges {
+		counts[edge.Kind]++
+	}
+	if want := map[string]int{"file": 6, "function": 2, "variable": 1, "contains": 3, "imports": 1, "calls": 2}; !reflect.DeepEqual(counts, want) {
+		t.Fatalf("counts = %v, want %v", counts, want)
+	}
+	x := nodeIndex(t, g, "web/src/lib/x.ts", "")
+	index := nodeIndex(t, g, "web/src/lib/index.ts", "")
+	helper := nodeIndex(t, g, "web/src/lib/x.ts", "helper")
+	use := nodeIndex(t, g, "web/src/lib/x.ts", "useIt")
+	for _, edge := range []Edge{
+		{From: index, To: x, Kind: "imports"},
+		{From: use, To: helper, Kind: "calls", CallLine: 2},
+		{From: use, To: helper, Kind: "calls", CallLine: 5},
+	} {
+		if !hasEdge(g, edge) {
+			t.Errorf("missing edge %+v", edge)
+		}
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	rows := fixtureRows(t)
 	g := normalize(rows, "web/")

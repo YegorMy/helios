@@ -31,6 +31,34 @@ type Edge struct {
 	CallLine int
 }
 
+func (g *Graph) ExcludePaths(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	excluded := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		excluded[path] = true
+	}
+	indices := make([]int, len(g.Nodes))
+	nodes := g.Nodes[:0]
+	for i, node := range g.Nodes {
+		indices[i] = -1
+		if !excluded[node.File] {
+			indices[i] = len(nodes)
+			nodes = append(nodes, node)
+		}
+	}
+	edges := g.Edges[:0]
+	for _, edge := range g.Edges {
+		from, to := indices[edge.From], indices[edge.To]
+		if from >= 0 && to >= 0 {
+			edge.From, edge.To = from, to
+			edges = append(edges, edge)
+		}
+	}
+	g.Nodes, g.Edges = nodes, edges
+}
+
 var queries = []struct {
 	name, query string
 }{
