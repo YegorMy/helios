@@ -11,9 +11,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/YegorMy/helios/internal/graph"
+	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/source"
 )
 
-func Search(ctx context.Context, q Query, read func(context.Context, string) (string, *graph.Graph, error)) (Result, error) {
+func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
 		return Result{}, fmt.Errorf("question, path or symbol is required")
 	}
@@ -31,10 +33,11 @@ func Search(ctx context.Context, q Query, read func(context.Context, string) (st
 		}
 	}
 
-	sha, g, err := read(ctx, q.Revision)
+	sha, err := source.ResolveCommit(ctx, store.Repo, q.Revision)
 	if err != nil {
 		return Result{}, err
 	}
+	g, graphErr := store.ReadGraph(sha)
 	result := Result{
 		Graph:    Coverage{Status: "exact", Revision: sha},
 		Semantic: Coverage{Status: "unavailable", Reason: "not_configured"},
@@ -43,12 +46,21 @@ func Search(ctx context.Context, q Query, read func(context.Context, string) (st
 	if q.Local {
 		result.Semantic.Reason = "local"
 	}
-	if g == nil {
+	groups := make(map[End]*candidate)
+	if graphErr != nil {
+		result.Graph.Status = "unavailable"
+		result.Graph.Reason = graphErr.Error()
+	} else if g == nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = "not_indexed"
-		return result, nil
+	} else {
+		groups = graphCandidates(q, sha, g)
 	}
+	result.Hits = firstScreen(groups)
+	return result, nil
+}
 
+func graphCandidates(q Query, sha string, g *graph.Graph) map[End]*candidate {
 	words := questionWords(q.Question, g)
 	anchors := make(map[int]int)
 	for i, n := range g.Nodes {
@@ -108,8 +120,7 @@ func Search(ctx context.Context, q Query, read func(context.Context, string) (st
 			}
 		}
 	}
-	result.Hits = firstScreen(groups)
-	return result, nil
+	return groups
 }
 
 func address(n graph.Node) End {
