@@ -16,7 +16,7 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	const want = "Usage:\n  helios config-path --repo DIR\n  helios cleanup --repo DIR [--execute]\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios prepare --repo DIR [--code-chunk PATH]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\nCleanup prints a plan. Only --execute applies it.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nPrepare the local semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
+	const want = "Usage:\n  helios config-path --repo DIR\n  helios cleanup --repo DIR [--execute]\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios prepare --repo DIR [--code-chunk PATH]\n  helios watch --repo DIR --cbm PATH --worktree DIR [--worktree DIR ...] [--code-chunk PATH]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\nCleanup prints a plan. Only --execute applies it.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nPrepare the local semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.\nWatch the configured base and selected worktrees until interrupted. Prints JSON lines.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
 	for _, args := range [][]string{{"--help"}, {"research", "--help"}} {
 		var out bytes.Buffer
 		if err := run(context.Background(), args, strings.NewReader(""), &out); err != nil || out.String() != want {
@@ -34,10 +34,14 @@ func TestInvalidArguments(t *testing.T) {
 		{[]string{"unknown"}, "unknown command"},
 		{[]string{"index"}, "--repo is required"},
 		{[]string{"prepare"}, "--repo is required"},
+		{[]string{"watch"}, "--repo is required"},
 		{[]string{"research"}, "--repo is required"},
 		{[]string{"mcp"}, "--repo is required"},
 		{[]string{"config-path"}, "--repo is required"},
 		{[]string{"index", "--repo", "repo"}, "--cbm is required"},
+		{[]string{"watch", "--repo", "repo"}, "--cbm is required"},
+		{[]string{"watch", "--repo", "repo", "--cbm", "cbm"}, "--worktree is required"},
+		{[]string{"watch", "--repo", "repo", "--cbm", "cbm", "--worktree", ""}, "--worktree must not be empty"},
 		{[]string{"research", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
 		{[]string{"prepare", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
 		{[]string{"mcp", "--repo", "repo", "--revision", "HEAD"}, "flag provided but not defined"},
