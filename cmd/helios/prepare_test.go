@@ -14,6 +14,7 @@ import (
 
 	"github.com/YegorMy/helios/internal/catalog"
 	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/research"
 	"github.com/YegorMy/helios/internal/semantic"
 )
 
@@ -135,5 +136,79 @@ func TestPrepareSemanticBase(t *testing.T) {
 	unchanged := prepare()
 	if unchanged != (response{Revision: b}) {
 		t.Fatalf("unchanged: %+v", unchanged)
+	}
+
+	query := func(input string) research.Result {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(ctx, []string{"research", "--repo", repo}, strings.NewReader(input), &out)
+		if err != nil {
+			t.Fatalf("research: output=%q err=%v", out.String(), err)
+		}
+		var result research.Result
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatalf("research JSON %q: %v", out.String(), err)
+		}
+		t.Logf("research %s: %s", input, strings.TrimSpace(out.String()))
+		return result
+	}
+	result := query(`{"question":"new second first","revision":"` + b + `"}`)
+	if result.Graph != (research.Coverage{Status: "unavailable", Revision: b, Reason: "not_indexed"}) ||
+		result.Semantic != (research.Coverage{Status: "exact", Revision: b}) {
+		t.Fatalf("coverage: %+v", result)
+	}
+	want := []research.Hit{
+		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
+		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
+	}
+	if !reflect.DeepEqual(result.Hits, want) {
+		t.Fatalf("hits: %+v, want %+v", result.Hits, want)
+	}
+	local := query(`{"question":"new second first","revision":"` + b + `","local":true}`)
+	if local.Graph != result.Graph || local.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || len(local.Hits) != 0 {
+		t.Fatalf("local: %+v", local)
+	}
+	explicit := query(`{"question":"new second first","revision":"` + b + `","paths":["a.md"]}`)
+	if explicit.Semantic != (research.Coverage{Status: "unavailable", Reason: "explicit_navigation"}) || len(explicit.Hits) != 0 {
+		t.Fatalf("explicit: %+v", explicit)
+	}
+	empty := query(`{"question":"!!!","revision":"` + b + `"}`)
+	if empty.Semantic != (research.Coverage{Status: "exact", Revision: b}) || len(empty.Hits) != 0 {
+		t.Fatalf("empty: %+v", empty)
+	}
+	stale := query(`{"question":"new second first","revision":"` + a + `"}`)
+	if stale.Semantic != (research.Coverage{Status: "base_only", Revision: b}) || len(stale.Hits) != 0 {
+		t.Fatalf("stale: %+v", stale)
+	}
+	if err := os.WriteFile(config, []byte(strings.Replace(settings, `"dimensions":16`, `"dimensions":32`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := query(`{"question":"new second first","revision":"` + b + `"}`)
+	if missing.Semantic != (research.Coverage{Status: "unavailable", Reason: "semantic_index_not_found"}) || len(missing.Hits) != 0 {
+		t.Fatalf("missing family: %+v", missing)
+	}
+	for _, tc := range []struct {
+		name     string
+		settings string
+		reason   string
+	}{
+		{"invalid profile", strings.Replace(settings, `"dimensions":16`, `"dimensions":0`, 1), "dimensions must be positive"},
+		{"missing storage", `{"semantic":{"embedder":{"provider":"local","dimensions":16}}}`, "storage_not_configured"},
+		{"missing catalog", strings.Replace(settings, filepath.Join(root, "data"), filepath.Join(root, "missing"), 1), "open semantic catalog"},
+		{"unsupported provider", `{"semantic":{"embedder":{"provider":"voyageai","dimensions":16,"model":"example","deployment_revision":"1","endpoint":"https://example.invalid"}}}`, "unsupported local protocol"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(config, []byte(tc.settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := query(`{"question":"new second first","revision":"` + b + `"}`)
+			if result.Semantic.Status != "unavailable" || !strings.Contains(result.Semantic.Reason, tc.reason) || len(result.Hits) != 0 {
+				t.Fatalf("unavailable: %+v", result)
+			}
+			local := query(`{"question":"new second first","revision":"` + b + `","local":true}`)
+			if local.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) {
+				t.Fatalf("local: %+v", local)
+			}
+		})
 	}
 }

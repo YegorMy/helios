@@ -43,9 +43,6 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		Semantic: Coverage{Status: "unavailable", Reason: "not_configured"},
 		Hits:     []Hit{},
 	}
-	if q.Local {
-		result.Semantic.Reason = "local"
-	}
 	groups := make(map[End]*candidate)
 	if graphErr != nil {
 		result.Graph.Status = "unavailable"
@@ -55,6 +52,10 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		result.Graph.Reason = "not_indexed"
 	} else {
 		groups = graphCandidates(q, sha, g)
+	}
+	result.Semantic, err = semanticCandidates(ctx, q, store, sha, groups)
+	if err != nil {
+		return Result{}, err
 	}
 	result.Hits = firstScreen(groups)
 	return result, nil
@@ -190,6 +191,7 @@ func has(values []string, value string) bool {
 type candidate struct {
 	hit     Hit
 	rank    int
+	score   float64
 	reasons []Reason
 }
 
@@ -202,6 +204,9 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		a, b := candidates[i], candidates[j]
 		if a.rank != b.rank {
 			return a.rank > b.rank
+		}
+		if a.score != b.score {
+			return a.score > b.score
 		}
 		if a.hit.Path != b.hit.Path {
 			return a.hit.Path < b.hit.Path
