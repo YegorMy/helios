@@ -47,13 +47,14 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if graphErr != nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = graphErr.Error()
+		g = nil
 	} else if g == nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = "not_indexed"
 	} else {
 		groups, semanticQuestion = graphCandidates(q, sha, g)
 	}
-	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, sha, groups)
+	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, sha, groups, g)
 	if err != nil {
 		return Result{}, err
 	}
@@ -75,18 +76,6 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 	}
 	semanticQuestion := expandQuestion(q.Question, words, exact, g)
 	groups := make(map[End]*candidate)
-	add := func(node graph.Node, rank int, reason Reason) {
-		end := address(node)
-		c := groups[end]
-		if c == nil {
-			c = &candidate{hit: Hit{Path: end.Path, Line: end.Line, Symbol: end.Symbol, Revision: sha}}
-			groups[end] = c
-		}
-		if rank > c.rank {
-			c.rank = rank
-		}
-		c.reasons = append(c.reasons, reason)
-	}
 	if q.Relation == "" {
 		for i, rank := range anchors {
 			n := g.Nodes[i]
@@ -94,7 +83,7 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			if n.Type == "file" {
 				kind = "file"
 			}
-			add(n, rank, Reason{Source: "graph", Kind: kind})
+			addGraphCandidate(groups, sha, n, rank, Reason{Source: "graph", Kind: kind})
 		}
 	} else {
 		if q.Relation == "imports" || q.Relation == "imports_via_reexport" {
@@ -121,12 +110,29 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 				anchor, neighbor = e.To, e.From
 			}
 			if rank := anchors[anchor]; rank > 0 {
-				from, to := address(g.Nodes[e.From]), address(g.Nodes[e.To])
-				add(g.Nodes[neighbor], rank, Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine})
+				addGraphEdge(groups, sha, g, e, neighbor, rank)
 			}
 		}
 	}
 	return groups, semanticQuestion
+}
+
+func addGraphCandidate(groups map[End]*candidate, sha string, node graph.Node, rank int, reason Reason) {
+	end := address(node)
+	c := groups[end]
+	if c == nil {
+		c = &candidate{hit: Hit{Path: end.Path, Line: end.Line, Symbol: end.Symbol, Revision: sha}}
+		groups[end] = c
+	}
+	if rank > c.rank {
+		c.rank = rank
+	}
+	c.reasons = append(c.reasons, reason)
+}
+
+func addGraphEdge(groups map[End]*candidate, sha string, g *graph.Graph, e graph.Edge, neighbor, rank int) {
+	from, to := address(g.Nodes[e.From]), address(g.Nodes[e.To])
+	addGraphCandidate(groups, sha, g.Nodes[neighbor], rank, Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine})
 }
 
 func expandQuestion(question string, words []questionWord, exact map[int]bool, g *graph.Graph) string {

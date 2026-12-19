@@ -90,6 +90,25 @@ func TestSemanticQuestion(t *testing.T) {
 	t.Logf("Price -> %q; nearest: %s", question, matches[0].Occurrence.Text)
 }
 
+func TestSemanticCallers(t *testing.T) {
+	g := fixture()
+	groups, _ := graphCandidates(Query{Question: "расчёт стоимости"}, revision, g)
+	addSemanticMatches(groups, revision, []semantic.Match{{
+		Occurrence: semantic.Occurrence{Path: "pkg/price.go", StartLine: 2, EndLine: 3, Scope: "Other"},
+		Score:      0.9,
+	}}, g)
+	want := []Hit{
+		{Path: "pkg/price.go", Line: 2, EndLine: 3, Revision: revision, Reasons: []Reason{{Source: "semantic", Kind: "similarity"}}},
+		{Path: "pkg/total.go", Symbol: "Total", Line: 10, Revision: revision, Reasons: []Reason{
+			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 14},
+			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 16},
+		}},
+	}
+	if hits := firstScreen(groups); !reflect.DeepEqual(hits, want) {
+		t.Fatalf("got %+v, want %+v", hits, want)
+	}
+}
+
 func TestSearchDefinitionsAndCalls(t *testing.T) {
 	for _, question := range []string{"Найди, где определена Price.", "Where is pkg.Price defined?"} {
 		t.Run(question, func(t *testing.T) {
