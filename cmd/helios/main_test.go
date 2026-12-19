@@ -110,7 +110,7 @@ case "$3" in
   index_repository) printf '%s\n' '{"project":"fixture"}' ;;
   query_graph)
     case "$*" in
-      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function"],["app.go","Start","5","Function"]]}' ;;
+      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function","3"],["app.go","Start","5","Function","5"]]}' ;;
       *CALLS*) printf '%s\n' '{"rows":[["app.go","Start","5","Function","app.go","Run","3","Function","5"]]}' ;;
       *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["app.go"]]}' ;;
       *) printf '%s\n' '{"rows":[]}' ;;

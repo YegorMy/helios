@@ -16,7 +16,7 @@ import (
 
 var fixtures = map[string]string{
 	"files":     `[["src/a.ts"],["src/lib/index.ts"],["src/lib/x.ts"],["src/lonely.ts"],["src/b.ts"],["src/amb.ts"],["src/amb.js"]]`,
-	"defines":   `[["src/a.ts","src/a.ts","1","Module"],["src/a.ts","temporary-project","0","Project"],["src/a.ts","run","2","Function"],["src/lib/x.ts","helper","1","Function"],["src/lib/x.ts","useIt","2","Function"],["src/lonely.ts","v","1","Variable"],["src/lib/x.ts","helper",1,"Function"]]`,
+	"defines":   `[["src/a.ts","src/a.ts","1","Module","10"],["src/a.ts","temporary-project","0","Project","0"],["src/a.ts","run","2","Function","4"],["src/lib/x.ts","helper","1","Function","1"],["src/lib/x.ts","useIt","2","Function","5"],["src/lonely.ts","v","1","Variable","1"],["src/lib/x.ts","helper",1,"Function",1]]`,
 	"calls":     `[["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","2"],["src/lib/x.ts","useIt","2","Function","src/lib/x.ts","helper","1","Function","5"],["src/a.ts","run","2","Function","src/lib/x.ts","helper","1","Function","3"],["src/a.ts","src/a.ts","1","Module","src/lib/x.ts","useIt","2","Function",""],["src/a.ts","run","2","Function","external.ts","f","1","Function",4]]`,
 	"imports":   `[["src/a.ts","src/lib"],["src/lib/index.ts","src/lib/x"],["src/a.ts","react"],["src/b.ts","src/b.ts"],["src/a.ts","src/amb"]]`,
 	"reexports": `[["src/a.ts","src/lib/x.ts"]]`,
@@ -83,7 +83,7 @@ func TestNormalize(t *testing.T) {
 	helper := nodeIndex(t, g, "web/src/lib/x.ts", "helper")
 	use := nodeIndex(t, g, "web/src/lib/x.ts", "useIt")
 	run := nodeIndex(t, g, "web/src/a.ts", "run")
-	if g.Nodes[helper] != (Node{File: "web/src/lib/x.ts", Name: "helper", Type: "function", Line: 1}) {
+	if g.Nodes[helper] != (Node{File: "web/src/lib/x.ts", Name: "helper", Type: "function", Line: 1, EndLine: 1}) {
 		t.Fatal(g.Nodes[helper])
 	}
 	for _, e := range []Edge{

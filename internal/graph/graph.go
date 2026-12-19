@@ -18,10 +18,11 @@ type Graph struct {
 }
 
 type Node struct {
-	File string
-	Name string
-	Type string
-	Line int
+	File    string
+	Name    string
+	Type    string
+	Line    int
+	EndLine int
 }
 
 type Edge struct {
@@ -63,7 +64,7 @@ var queries = []struct {
 	name, query string
 }{
 	{"files", "MATCH (f:File) RETURN f.file_path"},
-	{"defines", "MATCH (a)-[:DEFINES]->(b) RETURN a.file_path,b.name,b.start_line,b.label"},
+	{"defines", "MATCH (a)-[:DEFINES]->(b) RETURN a.file_path,b.name,b.start_line,b.label,b.end_line"},
 	{"calls", "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,r.line"},
 	{"imports", "MATCH (a)-[:IMPORTS]->(b) RETURN a.file_path,b.file_path"},
 	{"reexports", "MATCH (a)-[:IMPORTS_VIA_REEXPORT]->(b) RETURN a.file_path,b.file_path"},
@@ -139,7 +140,7 @@ func Extract(ctx context.Context, executable, root, prefix string) (Graph, error
 			if err := run(&page, args...); err != nil {
 				return Graph{}, err
 			}
-			width := map[string]int{"files": 1, "defines": 4, "calls": 9, "imports": 2, "reexports": 2}[q.name]
+			width := map[string]int{"files": 1, "defines": 5, "calls": 9, "imports": 2, "reexports": 2}[q.name]
 			for _, r := range page.Rows {
 				if len(r) < width {
 					return Graph{}, fmt.Errorf("CBM %s returned a short row", q.name)
@@ -187,11 +188,11 @@ func normalize(rows map[string][]row, prefix string) Graph {
 	for _, r := range rows["files"] {
 		files[text(r[0])] = true
 	}
-	defs := make(map[definition]bool)
+	defs := make(map[definition]int)
 	for _, r := range rows["defines"] {
 		d := definition{text(r[0]), text(r[1]), strings.ToLower(text(r[3])), line(r[2])}
 		if files[d.file] && d.typ != "module" && d.typ != "file" && d.typ != "folder" && d.typ != "project" {
-			defs[d] = true
+			defs[d] = line(r[4])
 		}
 	}
 	sortedFiles := make([]string, 0, len(files))
@@ -227,7 +228,7 @@ func normalize(rows map[string][]row, prefix string) Graph {
 	for _, d := range sortedDefs {
 		i := len(g.Nodes)
 		defIndex[d] = i
-		g.Nodes = append(g.Nodes, Node{File: prefix + d.file, Name: d.name, Type: d.typ, Line: d.line})
+		g.Nodes = append(g.Nodes, Node{File: prefix + d.file, Name: d.name, Type: d.typ, Line: d.line, EndLine: defs[d]})
 		edges[Edge{From: fileIndex[d.file], To: i, Kind: "contains"}] = true
 	}
 	endpoint := func(r row) (int, bool) {
