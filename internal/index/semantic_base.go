@@ -77,7 +77,7 @@ func prepareSemanticBase(ctx context.Context, c *catalog.Catalog, module string,
 	if err != nil {
 		return SemanticBuild{}, err
 	}
-	if plan.Missing() > 0 && !profile.AllowEmbedding {
+	if plan.Missing() > 0 && profile.Contract.Embedder.Protocol != "local-terms-v1" && !profile.AllowEmbedding {
 		return SemanticBuild{}, fmt.Errorf("embedding is not allowed by profile")
 	}
 	result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed)

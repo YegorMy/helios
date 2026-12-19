@@ -32,7 +32,7 @@ func TestSemanticBaseCommitSequence(t *testing.T) {
 	}
 	store := Store{
 		Repo: repo, Selection: selection,
-		semantic: json.RawMessage(`{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1,"allow_embedding":true}`),
+		semantic: json.RawMessage(`{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1}`),
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil || profile == nil {
