@@ -37,7 +37,7 @@ type GroupResult struct {
 }
 
 func NewWorktreeGroup(ctx context.Context, store Store, roots []string, c *catalog.Catalog, days int, module string, profile semantic.Profile, embed EmbedFunc) (*WorktreeGroup, error) {
-	if store.common == "" || days <= 0 {
+	if store.common == "" || (c != nil && days <= 0) {
 		return nil, fmt.Errorf("group requires an open project and positive cache days")
 	}
 	g := &WorktreeGroup{store: store, catalog: c, days: days, module: module, profile: profile, embed: embed, maintenance: true}
@@ -77,14 +77,14 @@ func (g *WorktreeGroup) Add(ctx context.Context, root string) error {
 }
 
 func (g *WorktreeGroup) Step(ctx context.Context, now time.Time) GroupResult {
-	return g.run(ctx, now, false)
+	return g.run(ctx, now, false, true)
 }
 
 func (g *WorktreeGroup) Stop(ctx context.Context, now time.Time) GroupResult {
-	return g.run(ctx, now, true)
+	return g.run(ctx, now, true, false)
 }
 
-func (g *WorktreeGroup) run(ctx context.Context, now time.Time, stop bool) GroupResult {
+func (g *WorktreeGroup) run(ctx context.Context, now time.Time, stop, update bool) GroupResult {
 	var result GroupResult
 	remaining := g.watches[:0]
 	for _, watch := range g.watches {
@@ -107,16 +107,18 @@ func (g *WorktreeGroup) run(ctx context.Context, now time.Time, stop bool) Group
 			}
 			continue
 		}
-		publication, err := watch.Step(ctx, now)
-		if err != nil {
-			result.Errors = append(result.Errors, GroupError{Root: root, Operation: "step", Err: err})
-		} else if publication != nil {
-			result.Publications = append(result.Publications, *publication)
+		if update {
+			publication, err := watch.Step(ctx, now)
+			if err != nil {
+				result.Errors = append(result.Errors, GroupError{Root: root, Operation: "step", Err: err})
+			} else if publication != nil {
+				result.Publications = append(result.Publications, *publication)
+			}
 		}
 		remaining = append(remaining, watch)
 	}
 	g.watches = remaining
-	if g.maintenance {
+	if g.maintenance && g.catalog != nil {
 		plan, err := PlanMaintenance(ctx, g.store.common, g.catalog, now.UTC().AddDate(0, 0, -g.days))
 		if err == nil {
 			result.Maintenance = &plan

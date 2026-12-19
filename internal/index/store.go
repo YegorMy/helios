@@ -114,14 +114,6 @@ func (s Store) ResolveBase(ctx context.Context) (string, error) {
 	return sha, err
 }
 
-func (s Store) BuildBase(ctx context.Context, sha, cbm string) (bool, error) {
-	_, sha, err := source.ResolveCommitSource(ctx, s.common, sha)
-	if err != nil {
-		return false, err
-	}
-	return s.buildBase(ctx, sha, cbm)
-}
-
 func (s Store) buildBase(ctx context.Context, sha, cbm string) (bool, error) {
 	_, err := os.Stat(s.path(sha))
 	if err == nil {
