@@ -46,6 +46,9 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	write("web/binary.dat", strings.Repeat("b", 100)+"\x00"+strings.Repeat("b", 8099))
 	write("web/c-after.go", "after binary")
 	write("web/late-nul.go", strings.Repeat("a", 8192)+"\x00")
+	write("web/private-copy.go", "\xef\xbb\xbf  <!-- DEMO SESSION TOKEN -->\r\nplaceholder\r\n")
+	literal := "\xef\xbb\xbfpackage demo\r\nvar marker = \"<!-- DEMO SESSION TOKEN -->\"\r\n"
+	write("web/private-next.go", literal)
 	write(".private/ordinary.go", "private")
 	write("filtered/.hidden", "hidden")
 	if err := os.Symlink("app.go", filepath.Join(repo, "web/link")); err != nil {
@@ -93,12 +96,12 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root, "link")); !os.IsNotExist(err) {
 			t.Fatal("symlink materialized")
 		}
-		for _, name := range []string{"gen", "schema-old.ts", "oversize.go", "binary.dat"} {
+		for _, name := range []string{"gen", "schema-old.ts", "oversize.go", "binary.dat", "private-copy.go"} {
 			if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
 				t.Fatalf("%s materialized: %v", name, err)
 			}
 		}
-		for name, want := range map[string]string{"generator.go": strings.Repeat("x", 8200), "c-after.go": "after binary", "late-nul.go": strings.Repeat("a", 8192) + "\x00"} {
+		for name, want := range map[string]string{"generator.go": strings.Repeat("x", 8200), "c-after.go": "after binary", "late-nul.go": strings.Repeat("a", 8192) + "\x00", "private-next.go": literal} {
 			got, err := os.ReadFile(filepath.Join(root, name))
 			if err != nil || string(got) != want {
 				t.Fatalf("%s content mismatch: len=%d err=%v", name, len(got), err)
@@ -138,6 +141,31 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if err == nil || called {
 			t.Fatalf("sourceRoot=%q err=%v callback=%v", sourceRoot, err, called)
 		}
+	}
+}
+
+func TestPrivateDocument(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		private bool
+	}{
+		{"late marker", strings.Repeat("x", 8192) + "\n  # DEMO PRIVATE DELIVERY\r\n", true},
+		{"html marker with BOM", "\xef\xbb\xbf  <!-- DEMO SESSION TOKEN -->\r\n", true},
+		{"string literal", "var marker = \"<!-- DEMO SESSION TOKEN -->\"\n", false},
+		{"session project", "\xef\xbb\xbf{\n  \"session_token\": \"placeholder\", \"project_path\": \"sample\"\n}", true},
+		{"session agent", `{"session_token":"placeholder","agent_id":"demo","role":"worker"}`, true},
+		{"task delivery", `{"task":{},"checkout":{},"session":{"token":"placeholder"}}`, true},
+		{"ordinary json", `{"session":{"token":"placeholder"}}`, false},
+		{"empty session token", `{"session_token":"","project_path":"sample"}`, false},
+		{"embedded json", `var x = {"session_token":"placeholder","project_path":"sample"}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := privateDocument([]byte(tt.content)); got != tt.private {
+				t.Errorf("privateDocument() = %v, want %v", got, tt.private)
+			}
+		})
 	}
 }
 

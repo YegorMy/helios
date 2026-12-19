@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -225,17 +227,16 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 			readErr = err
 			break
 		}
-		n := min(size, 8192)
-		sample := make([]byte, n)
-		if _, err := io.ReadFull(reader, sample); err != nil {
+		content := make([]byte, size)
+		if _, err := io.ReadFull(reader, content); err != nil {
 			readErr = err
 			break
 		}
-		if bytes.IndexByte(sample, 0) >= 0 {
-			if _, err := io.CopyN(io.Discard, reader, size-n+1); err != nil {
-				readErr = err
-				break
-			}
+		if _, err := reader.ReadByte(); err != nil {
+			readErr = err
+			break
+		}
+		if bytes.IndexByte(content[:min(len(content), 8192)], 0) >= 0 || privateDocument(content) {
 			continue
 		}
 		dest := filepath.Join(root, filepath.FromSlash(p))
@@ -243,25 +244,7 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 			readErr = err
 			break
 		}
-		f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-		if err != nil {
-			readErr = err
-			break
-		}
-		_, copyErr := f.Write(sample)
-		if copyErr == nil {
-			_, copyErr = io.CopyN(f, reader, size-n)
-		}
-		closeErr := f.Close()
-		if copyErr != nil {
-			readErr = copyErr
-			break
-		}
-		if closeErr != nil {
-			readErr = closeErr
-			break
-		}
-		if _, err := reader.ReadByte(); err != nil {
+		if err := os.WriteFile(dest, content, 0600); err != nil {
 			readErr = err
 			break
 		}
@@ -275,6 +258,32 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, root strin
 		return fmt.Errorf("git cat-file: %w", err)
 	}
 	return nil
+}
+
+var privacyMarker = regexp.MustCompile(`^(?:[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)|#[ \t]*[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)|<!--[ \t]*[A-Za-z0-9_]+[ \t]+(?:SESSION[ \t]+TOKEN|PRIVATE[ \t]+DELIVERY)[ \t]*-->)$`)
+
+func privateDocument(content []byte) bool {
+	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
+	for _, line := range bytes.Split(content, []byte{'\n'}) {
+		if privacyMarker.Match(bytes.TrimSpace(line)) {
+			return true
+		}
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(content, &doc) != nil {
+		return false
+	}
+	nonempty := func(raw json.RawMessage) bool {
+		var value string
+		return json.Unmarshal(raw, &value) == nil && value != ""
+	}
+	if nonempty(doc["session_token"]) && (nonempty(doc["project_path"]) || nonempty(doc["agent_id"]) && nonempty(doc["role"])) {
+		return true
+	}
+	var session map[string]json.RawMessage
+	_, task := doc["task"]
+	_, checkout := doc["checkout"]
+	return task && checkout && json.Unmarshal(doc["session"], &session) == nil && nonempty(session["token"])
 }
 
 func (s Selection) excludes(path string) bool {
