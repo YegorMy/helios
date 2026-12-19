@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-func TestH22SourceAddresses(t *testing.T) {
-	base := t.TempDir()
+func gitFixture(t *testing.T, branch string) (base, repo, worktree, first string, run func(string, ...string) string) {
+	t.Helper()
+	base = t.TempDir()
 	for _, name := range []string{"home", "config", "cache", "data", "repo:one"} {
 		if err := os.Mkdir(filepath.Join(base, name), 0700); err != nil {
 			t.Fatal(err)
@@ -23,9 +24,9 @@ func TestH22SourceAddresses(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 
-	repo := filepath.Join(base, "repo:one")
-	worktree := filepath.Join(base, "work:tree")
-	run := func(dir string, args ...string) string {
+	repo = filepath.Join(base, "repo:one")
+	worktree = filepath.Join(base, "work:tree")
+	run = func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 		out, err := cmd.CombinedOutput()
@@ -38,9 +39,13 @@ func TestH22SourceAddresses(t *testing.T) {
 	run(repo, "config", "user.name", "Test")
 	run(repo, "config", "user.email", "test@example.invalid")
 	run(repo, "commit", "--allow-empty", "-qm", "first")
-	first := run(repo, "rev-parse", "HEAD")
-	run(repo, "worktree", "add", "-q", "-b", "h22-branch", worktree, first)
+	first = run(repo, "rev-parse", "HEAD")
+	run(repo, "worktree", "add", "-q", "-b", branch, worktree, first)
+	return
+}
 
+func TestH22SourceAddresses(t *testing.T) {
+	base, repo, worktree, first, run := gitFixture(t, "h22-branch")
 	ctx := context.Background()
 	mainTree, mainSHA, err := ResolveWorktreeSource(ctx, repo)
 	if err != nil {
