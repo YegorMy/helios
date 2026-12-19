@@ -12,6 +12,7 @@ import (
 	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/semantic"
+	"github.com/YegorMy/helios/internal/source"
 )
 
 const revision = "0123456789abcdef0123456789abcdef01234567"
@@ -48,23 +49,23 @@ func search(t *testing.T, q Query) Result {
 }
 
 func graphHits(q Query, sha string, g *graph.Graph) map[End]*candidate {
-	groups, _ := graphCandidates(q, sha, g)
+	groups, _, _ := graphCandidates(q, sha, g)
 	return groups
 }
 
 func TestSemanticQuestion(t *testing.T) {
 	g := fixture()
-	_, question := graphCandidates(Query{Question: "Price"}, revision, g)
+	_, question, _ := graphCandidates(Query{Question: "Price"}, revision, g)
 	if question != "Price Total" {
 		t.Fatalf("Price question=%q", question)
 	}
-	if _, got := graphCandidates(Query{Question: "Total"}, revision, g); got != "Total Other Price" {
+	if _, got, _ := graphCandidates(Query{Question: "Total"}, revision, g); got != "Total Other Price" {
 		t.Fatalf("Total question=%q", got)
 	}
-	if _, got := graphCandidates(Query{Question: "pkg/price.go"}, revision, g); got != "pkg/price.go" {
+	if _, got, _ := graphCandidates(Query{Question: "pkg/price.go"}, revision, g); got != "pkg/price.go" {
 		t.Fatalf("path question=%q", got)
 	}
-	if _, got := graphCandidates(Query{Question: "Price", Local: true}, revision, g); got != "Price" {
+	if _, got, _ := graphCandidates(Query{Question: "Price", Local: true}, revision, g); got != "Price" {
 		t.Fatalf("local question=%q", got)
 	}
 	ctx := context.Background()
@@ -92,7 +93,7 @@ func TestSemanticQuestion(t *testing.T) {
 
 func TestSemanticCallers(t *testing.T) {
 	g := fixture()
-	groups, _ := graphCandidates(Query{Question: "расчёт стоимости"}, revision, g)
+	groups, _, _ := graphCandidates(Query{Question: "расчёт стоимости"}, revision, g)
 	addSemanticMatches(groups, revision, []semantic.Match{{
 		Occurrence: semantic.Occurrence{Path: "pkg/price.go", StartLine: 2, EndLine: 3, Scope: "Other"},
 		Score:      0.9,
@@ -106,6 +107,62 @@ func TestSemanticCallers(t *testing.T) {
 	}
 	if hits := firstScreen(nil, groups, false, nil); !reflect.DeepEqual(hits, want) {
 		t.Fatalf("got %+v, want %+v", hits, want)
+	}
+
+	g = &graph.Graph{
+		Nodes: []graph.Node{
+			{File: "target.go", Name: "Target", Type: "function", Line: 1},
+			{File: "other.go", Name: "Other", Type: "function", Line: 2},
+			{File: "a.go", Name: "Indirect", Type: "function", Line: 3},
+			{File: "z.go", Name: "Direct", Type: "function", Line: 4},
+			{File: "y.go", Name: "DirectToo", Type: "function", Line: 5},
+		},
+		Edges: []graph.Edge{
+			{From: 2, To: 1, Kind: "calls", CallLine: 10},
+			{From: 3, To: 1, Kind: "calls", CallLine: 11},
+			{From: 3, To: 0, Kind: "calls", CallLine: 12},
+			{From: 4, To: 0, Kind: "calls", CallLine: 13},
+		},
+	}
+	groups, expanded, words := graphCandidates(Query{Question: "Target"}, revision, g)
+	if expanded != "Target Direct DirectToo" {
+		t.Fatalf("expanded question=%q", expanded)
+	}
+	matches := []semantic.Match{{
+		Occurrence: semantic.Occurrence{Path: "other.go", StartLine: 2, EndLine: 2},
+		Score:      1,
+	}}
+	for i := 0; i < 6; i++ {
+		matches = append(matches, semantic.Match{
+			Occurrence: semantic.Occurrence{Path: fmt.Sprintf("similar%d.go", i), StartLine: 1, EndLine: 2},
+			Score:      0.9 - float64(i)/10,
+		})
+	}
+	addSemanticMatches(groups, revision, matches, g)
+	hits := firstScreen(nil, groups, false, words)
+	data, _ := json.Marshal(hits)
+	wantEnds := []End{
+		{Path: "target.go", Symbol: "Target", Line: 1},
+		{Path: "y.go", Symbol: "DirectToo", Line: 5},
+		{Path: "z.go", Symbol: "Direct", Line: 4},
+		{Path: "other.go", Line: 2},
+		{Path: "similar0.go", Line: 1},
+		{Path: "similar1.go", Line: 1},
+	}
+	var ends []End
+	for _, hit := range hits {
+		ends = append(ends, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
+	}
+	if !reflect.DeepEqual(ends, wantEnds) || utf8.RuneCount(data) > 3000 ||
+		len(hits[2].Reasons) != 2 || hits[2].Reasons[1].To.Symbol != "Target" ||
+		hits[2].Reasons[1].CallLine != 12 || hits[3].Reasons[0].Kind != "similarity" {
+		t.Fatalf("mixed hits=%+v, chars=%d", hits, utf8.RuneCount(data))
+	}
+	excludeShownAddresses(groups, map[string][]source.LineRange{"z.go": {{Start: 4, End: 4}}})
+	for _, hit := range firstScreen(nil, groups, false, words) {
+		if hit.Path == "z.go" {
+			t.Fatalf("shown address returned: %+v", hit)
+		}
 	}
 }
 
@@ -295,20 +352,20 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 5, To: 3, Kind: "calls", CallLine: i + 20})
 	}
-	groups, _ := graphCandidates(Query{Question: "Price"}, revision, g)
+	groups, _, words := graphCandidates(Query{Question: "Price"}, revision, g)
 	addSemanticMatches(groups, revision, []semantic.Match{{
 		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 4, EndLine: 6},
 		Score:      0.9,
 	}}, g)
-	hits = firstScreen(nil, groups, false, nil)
+	hits = firstScreen(nil, groups, false, words)
 	data, _ = json.Marshal(hits)
 	want := []End{
 		{Path: "other/price.go", Symbol: "Price", Line: 7},
 		{Path: "pkg/price.go", Symbol: "Price", Line: 3},
 		{Path: "third/price.go", Symbol: "Price", Line: 5},
 		{Path: "pkg/price.go", Symbol: "PriceExtra", Line: 20},
-		{Path: "notes.md", Line: 4},
 		{Path: "pkg/total.go", Symbol: "Total", Line: 10},
+		{Path: "notes.md", Line: 4},
 	}
 	var got []End
 	for _, hit := range hits {
@@ -317,8 +374,8 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 			t.Fatalf("address without reason: %+v", hit)
 		}
 	}
-	if !reflect.DeepEqual(got, want) || hits[4].Reasons[0].Kind != "similarity" ||
-		hits[5].Reasons[0].Kind != "calls" || utf8.RuneCount(data) > 3000 || len(hits[5].Reasons) >= 102 {
+	if !reflect.DeepEqual(got, want) || hits[5].Reasons[0].Kind != "similarity" ||
+		hits[4].Reasons[0].Kind != "calls" || utf8.RuneCount(data) > 3000 || len(hits[4].Reasons) >= 102 {
 		t.Fatalf("hits %+v, chars %d", hits, utf8.RuneCount(data))
 	}
 	t.Logf("mixed hits: %+v; chars: %d", got, utf8.RuneCount(data))

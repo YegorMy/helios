@@ -105,20 +105,24 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	}
 	groups := make(map[End]*candidate)
 	semanticQuestion := q.Question
+	var words []questionWord
 	if g != nil {
 		if target.tree != nil && len(target.tree.Paths) > 0 {
 			g.ExcludePaths(target.tree.Paths)
 			result.Graph.Status = "stale"
 			result.Graph.Reason = "worktree_changes"
 		}
-		groups, semanticQuestion = graphCandidates(q, target.sha, g)
+		groups, semanticQuestion, words = graphCandidates(q, target.sha, g)
+		if q.Relation != "" || len(q.Paths) > 0 || len(q.Symbols) > 0 {
+			words = nil
+		}
 	}
 	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g)
 	if err != nil {
 		return Result{}, err
 	}
 	excludeShownAddresses(groups, q.Shown)
-	result.Hits = firstScreen(nil, groups, q.Worktree, nil)
+	result.Hits = firstScreen(nil, groups, q.Worktree, words)
 	return result, nil
 }
 
@@ -163,7 +167,7 @@ func excludeShownAddresses(groups map[End]*candidate, shown source.ShownLines) {
 	}
 }
 
-func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, string) {
+func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, string, []questionWord) {
 	words := questionWords(q.Question, g)
 	anchors := make(map[int]int)
 	exact := make(map[int]bool)
@@ -232,7 +236,7 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			}
 		}
 	}
-	return groups, semanticQuestion
+	return groups, semanticQuestion, words
 }
 
 func addCandidate(groups map[End]*candidate, sha string, end End, endLine, rank int, reason Reason) {
@@ -377,10 +381,26 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		c.hit.Worktree = worktree
 		candidates = append(candidates, sidedCandidate{candidate: c})
 	}
+	directCall := func(r Reason) bool {
+		return r.Kind == "calls" && r.To != nil && exactName(r.To.Symbol, words)
+	}
+	hasDirectCall := func(c sidedCandidate) bool {
+		for _, r := range c.reasons {
+			if directCall(r) {
+				return true
+			}
+		}
+		return false
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if a.rank != b.rank {
 			return a.rank > b.rank
+		}
+		if before == nil {
+			if aDirect, bDirect := hasDirectCall(a), hasDirectCall(b); aDirect != bDirect {
+				return aDirect
+			}
 		}
 		if a.score != b.score {
 			return a.score > b.score
@@ -398,6 +418,11 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 	}
 	for _, c := range candidates {
 		sort.Slice(c.reasons, func(i, j int) bool {
+			if before == nil {
+				if a, b := directCall(c.reasons[i]), directCall(c.reasons[j]); a != b {
+					return a
+				}
+			}
 			a := changedCall(c.reasons[i])
 			b := changedCall(c.reasons[j])
 			if a != b {
@@ -457,7 +482,8 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		reserve(func(c sidedCandidate, r Reason) bool {
 			return c.rank == 3 && (r.Kind == "definition" || r.Kind == "file")
 		})
-		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
+		_ = reserve(func(_ sidedCandidate, r Reason) bool { return directCall(r) }) ||
+			reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
 		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
 	} else {
 		matchesCall := func(r Reason) bool {
