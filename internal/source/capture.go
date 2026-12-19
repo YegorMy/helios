@@ -6,29 +6,26 @@ import (
 	"fmt"
 )
 
-// ReadWorktreeChanges advances a capture using the previous SHA and worktree paths.
-// On success it returns the paths reported by the current ReadWorktree.
-func ReadWorktreeChanges(ctx context.Context, repo, previous, head string, previousPaths []string, selection Selection, receive func(Change) error) ([]string, error) {
-	if !fullSHA.MatchString(previous) || !fullSHA.MatchString(head) {
-		return nil, fmt.Errorf("commits must be full Git SHAs")
+// ReadChanges advances a capture using the previous SHA and worktree paths.
+func (w Worktree) ReadChanges(ctx context.Context, previous string, previousPaths []string, receive func(Change) error) error {
+	if !fullSHA.MatchString(previous) || !fullSHA.MatchString(w.Head) {
+		return fmt.Errorf("commits must be full Git SHAs")
 	}
 	seen := make(map[string]bool)
-	var currentPaths []string
-	err := ReadWorktree(ctx, repo, selection, func(change Change) error {
+	err := w.Read(func(change Change) error {
 		seen[change.Path] = true
-		currentPaths = append(currentPaths, change.Path)
 		return receive(change)
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if previous != head {
-		_, err := readDelta(ctx, repo, previous, head, selection, seen, func(change Change) error {
+	if previous != w.Head {
+		_, err := readDelta(ctx, w.Address.Root, previous, w.Head, w.selection, seen, func(change Change) error {
 			seen[change.Path] = true
 			return receive(change)
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	var remaining []string
@@ -39,13 +36,13 @@ func ReadWorktreeChanges(ctx context.Context, repo, previous, head string, previ
 		}
 	}
 	if len(remaining) == 0 {
-		return currentPaths, nil
+		return nil
 	}
-	args := []string{"--literal-pathspecs", "ls-tree", "-l", "-z", "--full-tree", head, "--"}
+	args := []string{"--literal-pathspecs", "ls-tree", "-l", "-z", "--full-tree", w.Head, "--"}
 	args = append(args, remaining...)
-	out, err := git(ctx, repo, args...)
+	out, err := git(ctx, w.Address.Root, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	pending := make(map[string]bool, len(remaining))
 	for _, path := range remaining {
@@ -58,14 +55,14 @@ func ReadWorktreeChanges(ctx context.Context, repo, previous, head string, previ
 		}
 		fields, path, err := parseTreeEntry(entry)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !pending[path] {
 			continue
 		}
-		selected, err := selectedTreeEntry(fields, path, selection)
+		selected, err := selectedTreeEntry(fields, path, w.selection)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if selected {
 			ids = append(ids, fields[2])
@@ -77,17 +74,17 @@ func ReadWorktreeChanges(ctx context.Context, repo, previous, head string, previ
 	for _, path := range remaining {
 		if pending[path] {
 			if err := remove(path); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if len(ids) > 0 {
-		err = readBatch(ctx, repo, ids, paths, func(path string, content []byte) error {
+		err = readBatch(ctx, w.Address.Root, ids, paths, func(path string, content []byte) error {
 			return receive(Change{Path: path, Content: content})
 		}, remove)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return currentPaths, nil
+	return nil
 }

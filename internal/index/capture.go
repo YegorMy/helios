@@ -88,15 +88,19 @@ type WorktreeCapture struct {
 
 // CaptureWorktree prepares a new or existing view for this checkout and ref.
 func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, receive func(string, []byte) error) (WorktreeCapture, error) {
-	address, head, err := source.ResolveWorktreeSource(ctx, s.Repo)
+	tree, err := source.ScanWorktree(ctx, s.Repo, s.Selection)
 	if err != nil {
 		return WorktreeCapture{}, err
 	}
-	selection, policy, err := s.captureSelection()
+	return s.captureWorktree(ctx, c, contract, tree, receive)
+}
+
+func (s Store) captureWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, tree source.Worktree, receive func(string, []byte) error) (WorktreeCapture, error) {
+	_, policy, err := s.captureSelection()
 	if err != nil {
 		return WorktreeCapture{}, err
 	}
-	name := address.String()
+	name := tree.Address.String()
 	view, err := c.View(ctx, contract, name)
 	create := errors.Is(err, sql.ErrNoRows)
 	if create {
@@ -106,18 +110,15 @@ func (s Store) CaptureWorktree(ctx context.Context, c *catalog.Catalog, contract
 	if err != nil {
 		return WorktreeCapture{}, err
 	}
-	var paths []string
 	delta, err := captureChanges(ctx, c, view, name, policy, receive, func(apply func(source.Change) error) error {
-		var err error
-		paths, err = source.ReadWorktreeChanges(ctx, address.Root, view.Version, head, view.WorktreePaths, selection, apply)
-		return err
+		return tree.ReadChanges(ctx, view.Version, view.WorktreePaths, apply)
 	})
 	if err != nil {
 		return WorktreeCapture{}, err
 	}
-	delta.Version = head
-	delta.WorktreePaths = paths
-	return WorktreeCapture{Address: address, Previous: view, Delta: delta, Create: create}, nil
+	delta.Version = tree.Head
+	delta.WorktreePaths = tree.Paths
+	return WorktreeCapture{Address: tree.Address, Previous: view, Delta: delta, Create: create}, nil
 }
 
 const (
