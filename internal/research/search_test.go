@@ -245,7 +245,7 @@ func TestCoverageAndValidation(t *testing.T) {
 		want string
 	}{
 		{Query{}, "question, path or symbol is required"},
-		{Query{Before: revision, Symbols: []string{"Run"}, Relation: "calls", Direction: "incoming"}, "before cannot be combined with question, paths, symbols, relation or direction"},
+		{Query{Before: revision, Symbols: []string{"Run"}, Relation: "calls", Direction: "incoming"}, "before cannot be combined with paths, symbols, relation or direction"},
 		{Query{Question: "x", Ref: "refs/heads/topic", Revision: "HEAD"}, "ref and revision cannot be combined"},
 		{Query{Question: "x", Worktree: true, Ref: "refs/heads/topic"}, "worktree cannot be combined with ref or revision"},
 		{Query{Question: "x", Relation: "calls"}, "relation and direction must be provided together"},

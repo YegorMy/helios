@@ -16,8 +16,8 @@ import (
 )
 
 func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
-	if q.Before != "" && (q.Question != "" || len(q.Paths) > 0 || len(q.Symbols) > 0 || q.Relation != "" || q.Direction != "") {
-		return Result{}, fmt.Errorf("before cannot be combined with question, paths, symbols, relation or direction")
+	if q.Before != "" && (len(q.Paths) > 0 || len(q.Symbols) > 0 || q.Relation != "" || q.Direction != "") {
+		return Result{}, fmt.Errorf("before cannot be combined with paths, symbols, relation or direction")
 	}
 	if q.Before == "" && strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
 		return Result{}, fmt.Errorf("question, path or symbol is required")
@@ -85,11 +85,17 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		left, right := impactCandidates(changes, before, g, beforeSHA, target.sha)
 		excludeShown(left, q.BeforeShown)
 		excludeShown(right, q.Shown)
-		reason := "no_question"
 		if q.Local {
-			reason = "local"
+			result.Semantic = Coverage{Status: "unavailable", Reason: "local"}
+		} else if strings.TrimSpace(q.Question) == "" {
+			result.Semantic = Coverage{Status: "unavailable", Reason: "no_question"}
+		} else {
+			result.Semantic, err = semanticCandidates(ctx, q, q.Question, store, target, right, g)
+			if err != nil {
+				return Result{}, err
+			}
+			excludeShownAddresses(right, q.Shown)
 		}
-		result.Semantic = Coverage{Status: "unavailable", Reason: reason}
 		result.Hits = firstScreen(left, right, q.Worktree)
 		return result, nil
 	}
@@ -107,13 +113,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if len(q.Shown) > 0 {
-		for end := range groups {
-			if end.Line > 0 && q.Shown.Intersects(end.Path, source.LineRange{Start: end.Line, End: end.Line}) {
-				delete(groups, end)
-			}
-		}
-	}
+	excludeShownAddresses(groups, q.Shown)
 	result.Hits = firstScreen(nil, groups, q.Worktree)
 	return result, nil
 }
@@ -146,6 +146,14 @@ func excludeShown(groups map[End]*candidate, shown source.ShownLines) {
 		}
 		c.reasons = reasons
 		if len(reasons) == 0 {
+			delete(groups, end)
+		}
+	}
+}
+
+func excludeShownAddresses(groups map[End]*candidate, shown source.ShownLines) {
+	for end := range groups {
+		if end.Line > 0 && shown.Intersects(end.Path, source.LineRange{Start: end.Line, End: end.Line}) {
 			delete(groups, end)
 		}
 	}

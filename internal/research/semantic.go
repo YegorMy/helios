@@ -93,7 +93,16 @@ func addSemanticMatches(groups map[End]*candidate, sha string, matches []semanti
 		}
 		if match.Score > c.score {
 			c.score = match.Score
-			c.hit.EndLine = o.EndLine
+			gitRange := false
+			for _, reason := range c.reasons {
+				if reason.Source == "git" {
+					gitRange = true
+					break
+				}
+			}
+			if !gitRange {
+				c.hit.EndLine = o.EndLine
+			}
 		}
 		c.reasons = append(c.reasons, Reason{Source: "semantic", Kind: "similarity"})
 	}
