@@ -122,7 +122,7 @@ func ReadCommit(ctx context.Context, repo, revision string, selection Selection,
 		return "", err
 	}
 	if len(ids) > 0 {
-		if err := readBatch(ctx, repo, ids, paths, receive); err != nil {
+		if err := readBatch(ctx, repo, ids, paths, receive, nil); err != nil {
 			return "", err
 		}
 	}
@@ -180,17 +180,7 @@ func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]s
 			treeErr = fmt.Errorf("invalid git tree size: %w", err)
 			break
 		}
-		if size > selection.MaxFileBytes || selection.excludes(p) {
-			continue
-		}
-		relative := p
-		if rel != "." {
-			if !strings.HasPrefix(p, prefix) {
-				continue
-			}
-			relative = strings.TrimPrefix(p, prefix)
-		}
-		if excluded(relative) {
+		if size > selection.MaxFileBytes || !selection.includes(p) {
 			continue
 		}
 		ids = append(ids, fields[2])
@@ -222,7 +212,7 @@ func ResolveCommit(ctx context.Context, repo, revision string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func readBatch(ctx context.Context, repo string, ids, paths []string, receive func(path string, content []byte) error) error {
+func readBatch(ctx context.Context, repo string, ids, paths []string, receive func(path string, content []byte) error, skip func(path string) error) error {
 	var input strings.Builder
 	for _, id := range ids {
 		input.WriteString(id)
@@ -265,6 +255,12 @@ func readBatch(ctx context.Context, repo string, ids, paths []string, receive fu
 			break
 		}
 		if bytes.IndexByte(content[:min(len(content), 8192)], 0) >= 0 || privateDocument(content) {
+			if skip != nil {
+				if err := skip(p); err != nil {
+					readErr = err
+					break
+				}
+			}
 			continue
 		}
 		if err := receive(p, content); err != nil {
@@ -316,6 +312,20 @@ func (s Selection) excludes(path string) bool {
 		}
 	}
 	return false
+}
+
+func (s Selection) includes(path string) bool {
+	if s.excludes(path) {
+		return false
+	}
+	if s.SourceRoot != "." {
+		prefix := filepath.ToSlash(s.SourceRoot) + "/"
+		if !strings.HasPrefix(path, prefix) {
+			return false
+		}
+		path = strings.TrimPrefix(path, prefix)
+	}
+	return !excluded(path)
 }
 
 func excluded(path string) bool {

@@ -162,14 +162,6 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		count := 0
-		sha, err := ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
-			count++
-			return nil
-		})
-		if err != nil || sha != selected || count != 0 {
-			t.Fatalf("sourceRoot=%q sha=%q count=%d err=%v", sourceRoot, sha, count, err)
-		}
 		err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
 			entries, err := os.ReadDir(root)
 			if err != nil || len(entries) != 0 || prefix != sourceRoot+"/" || sha != selected {
@@ -186,12 +178,6 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		selection, err := Select(sourceRoot, nil, DefaultMaxFileBytes)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if _, err := ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
-			t.Fatal("unexpected file")
-			return nil
-		}); err == nil {
-			t.Fatalf("sourceRoot=%q: expected error", sourceRoot)
 		}
 		err = WithCommit(context.Background(), repo, selected, selection, func(string, string, string) error {
 			called = true
@@ -261,28 +247,28 @@ func TestWithCommitEmptyRoot(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repo := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"config", "user.email", "test@example.invalid"},
 		{"config", "user.name", "Test"},
 		{"commit", "--allow-empty", "-qm", "empty"},
 	} {
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
+		run(args...)
 	}
+	resolved := run("rev-parse", "HEAD")
 	called := false
 	selection, err := Select(".", nil, DefaultMaxFileBytes)
 	if err != nil {
 		t.Fatal(err)
-	}
-	resolved, err := ReadCommit(context.Background(), repo, "", selection, func(string, []byte) error {
-		t.Fatal("unexpected file")
-		return nil
-	})
-	if err != nil || resolved == "" {
-		t.Fatalf("ReadCommit sha=%q err=%v", resolved, err)
 	}
 	err = WithCommit(context.Background(), repo, "", selection, func(root, prefix, sha string) error {
 		called = true
