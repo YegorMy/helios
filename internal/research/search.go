@@ -106,6 +106,10 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	groups := make(map[End]*candidate)
 	semanticQuestion := q.Question
 	var words []questionWord
+	var mentionNames map[string]bool
+	if target.tree != nil && len(target.tree.Paths) > 0 && len(q.Paths) == 0 && len(q.Symbols) == 0 && q.Relation == "" {
+		mentionNames = questionNames(q.Question, g)
+	}
 	if g != nil {
 		if target.tree != nil && len(target.tree.Paths) > 0 {
 			g.ExcludePaths(target.tree.Paths)
@@ -117,6 +121,13 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 			words = nil
 		}
 	}
+	if len(mentionNames) > 0 {
+		changes, err := source.Compare(ctx, store.Repo, store.Selection, target.sha, target.sha, target.tree)
+		if err != nil {
+			return Result{}, err
+		}
+		addMentionCandidates(groups, target.sha, changes, mentionNames)
+	}
 	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g)
 	if err != nil {
 		return Result{}, err
@@ -124,6 +135,31 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	excludeShownAddresses(groups, q.Shown)
 	result.Hits = firstScreen(nil, groups, q.Worktree, words)
 	return result, nil
+}
+
+func questionNames(question string, g *graph.Graph) map[string]bool {
+	names := make(map[string]bool)
+	text := strings.TrimSpace(question)
+	parts := nameWords(text)
+	if len(parts) == 1 && parts[0] == text {
+		first, _ := utf8.DecodeRuneInString(text)
+		if unicode.IsLetter(first) || first == '_' || first == '$' {
+			names[strings.ToLower(text)] = true
+		}
+		return names
+	}
+	if g != nil {
+		words := questionWords(question, g)
+		for i := range words {
+			words[i].short = ""
+		}
+		for _, node := range g.Nodes {
+			if exactName(node.Name, words) {
+				names[strings.ToLower(node.Name)] = true
+			}
+		}
+	}
+	return names
 }
 
 func readGraph(store index.Store, sha string) (*graph.Graph, Coverage) {
@@ -434,11 +470,13 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 
 	selected := []Hit{}
 	indices := []int{}
+	mentions := 0
 	add := func(i int, reason Reason) bool {
 		pos := sort.SearchInts(indices, i)
 		newHit := pos == len(indices) || indices[pos] != i
+		mention := reason.Source == "patch" && reason.Kind == "mention"
 		if newHit {
-			if len(selected) == 6 {
+			if len(selected) == 6 || mention && mentions == 2 {
 				return false
 			}
 			indices = append(indices, 0)
@@ -465,6 +503,9 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 			}
 			return false
 		}
+		if newHit && mention {
+			mentions++
+		}
 		return true
 	}
 
@@ -485,6 +526,7 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		_ = reserve(func(_ sidedCandidate, r Reason) bool { return directCall(r) }) ||
 			reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
 		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
+		reserve(func(_ sidedCandidate, r Reason) bool { return r.Source == "patch" && r.Kind == "mention" })
 	} else {
 		matchesCall := func(r Reason) bool {
 			return r.From != nil && exactName(r.From.Symbol, words) ||

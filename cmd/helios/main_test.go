@@ -149,6 +149,19 @@ esac
 		unavailable.Semantic.Reason != "local" || unavailable.Hits == nil || len(unavailable.Hits) != 0 {
 		t.Fatalf("unindexed: %+v", unavailable)
 	}
+	unindexedFile := filepath.Join(repo, "worker.go")
+	if err := os.WriteFile(unindexedFile, []byte("package app\n\nfunc Worker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unindexedName := query(`{"question":"Worker","worktree":true,"local":true}`)
+	if unindexedName.Graph.Reason != "not_indexed" || !reflect.DeepEqual(unindexedName.Hits, []research.Hit{{
+		Path: "worker.go", Line: 3, Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "patch", Kind: "mention"}},
+	}}) {
+		t.Fatalf("unindexed name: %+v", unindexedName)
+	}
+	if err := os.Remove(unindexedFile); err != nil {
+		t.Fatal(err)
+	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +214,53 @@ esac
 	worker := filepath.Join(repo, "worker.go")
 	if err := os.WriteFile(worker, []byte("package app\n\nfunc Worker() { Run(); Run() }\n"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	workQuestion := query(`{"question":"Run","worktree":true,"local":true}`)
+	wantWorkQuestion := []research.Hit{
+		{Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "graph", Kind: "definition"}}},
+		{Path: "worker.go", Line: 3, Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "patch", Kind: "mention"}}},
+		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Worktree: true, Reasons: []research.Reason{{
+			Source: "graph", Kind: "calls", CallLine: 5,
+			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
+			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
+		}}},
+	}
+	if workQuestion.BeforeGraph != nil ||
+		workQuestion.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
+		workQuestion.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
+		!reflect.DeepEqual(workQuestion.Hits, wantWorkQuestion) {
+		t.Fatalf("worktree question: %+v, want %+v", workQuestion, wantWorkQuestion)
+	}
+	for _, input := range []string{
+		`{"question":"Worker","worktree":true,"local":true}`,
+		`{"question":"Where is Run used?","worktree":true,"local":true}`,
+	} {
+		result := query(input)
+		found := 0
+		for _, hit := range result.Hits {
+			if hit.Path == "worker.go" && hit.Line == 3 && hit.Symbol == "" &&
+				reflect.DeepEqual(hit.Reasons, []research.Reason{{Source: "patch", Kind: "mention"}}) {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Fatalf("%s: %+v", input, result)
+		}
+	}
+	for _, input := range []string{
+		`{"question":"Where is Worker used?","worktree":true,"local":true}`,
+		`{"question":"un","worktree":true,"local":true}`,
+		`{"question":"worker.go","worktree":true,"local":true}`,
+		`{"question":"Run","paths":["app.go"],"worktree":true,"local":true}`,
+		`{"question":"Run","worktree":true,"local":true,"shown":{"worker.go":[{"start":3,"end":3}]}}`,
+	} {
+		for _, hit := range query(input).Hits {
+			for _, reason := range hit.Reasons {
+				if reason.Source == "patch" && reason.Kind == "mention" {
+					t.Fatalf("unexpected mention for %s: %+v", input, hit)
+				}
+			}
+		}
 	}
 	nameComparison := query(`{"before":"` + head + `","worktree":true,"local":true,"shown":{"worker.go":[{"start":3,"end":3}]}}`)
 	wantNameComparison := []research.Hit{{
