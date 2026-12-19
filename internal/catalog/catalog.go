@@ -32,6 +32,7 @@ type View struct {
 	Version       string
 	PolicyDigest  string
 	ContentDigest string
+	WorktreePaths []string
 }
 
 type Base struct {
@@ -102,7 +103,7 @@ CREATE TABLE families (
 );
 CREATE TABLE views (
   family TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
-  policy_digest TEXT NOT NULL, content_digest TEXT NOT NULL,
+  policy_digest TEXT NOT NULL, content_digest TEXT NOT NULL, worktree_paths BLOB NOT NULL,
   PRIMARY KEY (family, name), FOREIGN KEY (family) REFERENCES families(id)
 );
 CREATE TABLE view_owners (
@@ -371,8 +372,8 @@ func (c *Catalog) AdvanceDelta(ctx context.Context, name string, view View, chan
 	}
 	defer tx.Rollback()
 	id := view.Contract.ID()
-	updated, err := tx.ExecContext(ctx, `UPDATE views SET version = ?, policy_digest = ?, content_digest = ?
-WHERE family = ? AND name = ?`, view.Version, view.PolicyDigest, view.ContentDigest, id, name)
+	updated, err := tx.ExecContext(ctx, `UPDATE views SET version = ?, policy_digest = ?, content_digest = ?, worktree_paths = ?
+ WHERE family = ? AND name = ?`, view.Version, view.PolicyDigest, view.ContentDigest, []byte(strings.Join(view.WorktreePaths, "\x00")), id, name)
 	if err != nil {
 		return err
 	}
@@ -564,8 +565,8 @@ AND NOT EXISTS (SELECT 1 FROM occurrences WHERE family = ? AND key = ?)`, id, ke
 }
 
 func insertView(ctx context.Context, tx *sql.Tx, id, name string, view View) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO views VALUES (?, ?, ?, ?, ?)`,
-		id, name, view.Version, view.PolicyDigest, view.ContentDigest)
+	_, err := tx.ExecContext(ctx, `INSERT INTO views VALUES (?, ?, ?, ?, ?, ?)`,
+		id, name, view.Version, view.PolicyDigest, view.ContentDigest, []byte(strings.Join(view.WorktreePaths, "\x00")))
 	return err
 }
 
@@ -598,11 +599,15 @@ func (c *Catalog) View(ctx context.Context, contract semantic.Contract, name str
 		return View{}, err
 	}
 	view := View{Contract: contract}
-	err = c.db.QueryRowContext(ctx, `SELECT f.id, v.version, v.policy_digest, v.content_digest
-FROM families f JOIN views v ON v.family = f.id WHERE f.contract = ? AND v.name = ?`, data, name).
-		Scan(&view.FamilyID, &view.Version, &view.PolicyDigest, &view.ContentDigest)
+	var paths []byte
+	err = c.db.QueryRowContext(ctx, `SELECT f.id, v.version, v.policy_digest, v.content_digest, v.worktree_paths
+ FROM families f JOIN views v ON v.family = f.id WHERE f.contract = ? AND v.name = ?`, data, name).
+		Scan(&view.FamilyID, &view.Version, &view.PolicyDigest, &view.ContentDigest, &paths)
 	if err != nil {
 		return View{}, err
+	}
+	if len(paths) != 0 {
+		view.WorktreePaths = strings.Split(string(paths), "\x00")
 	}
 	return view, nil
 }
