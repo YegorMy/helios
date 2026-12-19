@@ -119,7 +119,11 @@ func (s Store) BuildBase(ctx context.Context, sha, cbm string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = os.Stat(s.path(sha))
+	return s.buildBase(ctx, sha, cbm)
+}
+
+func (s Store) buildBase(ctx context.Context, sha, cbm string) (bool, error) {
+	_, err := os.Stat(s.path(sha))
 	if err == nil {
 		return false, nil
 	}
