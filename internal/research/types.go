@@ -3,22 +3,25 @@ package research
 import "github.com/YegorMy/helios/internal/source"
 
 type Query struct {
-	Question  string            `json:"question,omitempty"`
-	Revision  string            `json:"revision,omitempty"`
-	Ref       string            `json:"ref,omitempty"`
-	Worktree  bool              `json:"worktree,omitempty"`
-	Paths     []string          `json:"paths,omitempty"`
-	Symbols   []string          `json:"symbols,omitempty"`
-	Relation  string            `json:"relation,omitempty"`
-	Direction string            `json:"direction,omitempty"`
-	Local     bool              `json:"local,omitempty"`
-	Shown     source.ShownLines `json:"shown,omitempty"`
+	Question    string            `json:"question,omitempty"`
+	Before      string            `json:"before,omitempty"`
+	BeforeShown source.ShownLines `json:"before_shown,omitempty"`
+	Revision    string            `json:"revision,omitempty"`
+	Ref         string            `json:"ref,omitempty"`
+	Worktree    bool              `json:"worktree,omitempty"`
+	Paths       []string          `json:"paths,omitempty"`
+	Symbols     []string          `json:"symbols,omitempty"`
+	Relation    string            `json:"relation,omitempty"`
+	Direction   string            `json:"direction,omitempty"`
+	Local       bool              `json:"local,omitempty"`
+	Shown       source.ShownLines `json:"shown,omitempty"`
 }
 
 type Result struct {
-	Graph    Coverage `json:"graph"`
-	Semantic Coverage `json:"semantic"`
-	Hits     []Hit    `json:"hits"`
+	BeforeGraph *Coverage `json:"before_graph,omitempty"`
+	Graph       Coverage  `json:"graph"`
+	Semantic    Coverage  `json:"semantic"`
+	Hits        []Hit     `json:"hits"`
 }
 
 type Coverage struct {

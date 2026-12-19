@@ -123,7 +123,7 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 	for _, change := range changes {
 		hunks[change.Path] = change.Hunks
 	}
-	translate := func(file string, line int) (int, bool) {
+	translate := func(file string, line int, node bool) (int, bool) {
 		if line == 0 {
 			return 0, true
 		}
@@ -134,6 +134,9 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 				break
 			}
 			if count > 0 && line < start+count {
+				if node && count == len(hunk.After.Lines) {
+					return line + shift, true
+				}
 				return 0, false
 			}
 			shift += len(hunk.After.Lines) - count
@@ -149,7 +152,7 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 	nodes := make([]int, len(before.Nodes))
 	for i, node := range before.Nodes {
 		nodes[i] = -1
-		line, ok := translate(node.File, node.Line)
+		line, ok := translate(node.File, node.Line, true)
 		if !ok {
 			continue
 		}
@@ -165,7 +168,7 @@ func unmatchedEdges(before, after *graph.Graph, changes []source.FileDiff) ([]gr
 	}
 	var left, right []graph.Edge
 	for _, edge := range before.Edges {
-		line, ok := translate(before.Nodes[edge.From].File, edge.CallLine)
+		line, ok := translate(before.Nodes[edge.From].File, edge.CallLine, false)
 		if ok && nodes[edge.From] >= 0 && nodes[edge.To] >= 0 {
 			mapped := graph.Edge{From: nodes[edge.From], To: nodes[edge.To], Kind: edge.Kind, CallLine: line}
 			if _, found := afterEdges[mapped]; found {
