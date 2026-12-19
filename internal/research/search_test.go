@@ -44,7 +44,7 @@ func fixture() *graph.Graph {
 
 func search(t *testing.T, q Query) Result {
 	t.Helper()
-	return Result{Hits: firstScreen(nil, graphHits(q, revision, fixture()), false)}
+	return Result{Hits: firstScreen(nil, graphHits(q, revision, fixture()), false, nil)}
 }
 
 func graphHits(q Query, sha string, g *graph.Graph) map[End]*candidate {
@@ -104,7 +104,7 @@ func TestSemanticCallers(t *testing.T) {
 			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 16},
 		}},
 	}
-	if hits := firstScreen(nil, groups, false); !reflect.DeepEqual(hits, want) {
+	if hits := firstScreen(nil, groups, false, nil); !reflect.DeepEqual(hits, want) {
 		t.Fatalf("got %+v, want %+v", hits, want)
 	}
 }
@@ -162,7 +162,7 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
-			hits := firstScreen(nil, graphHits(Query{Question: tc.question}, revision, g), false)
+			hits := firstScreen(nil, graphHits(Query{Question: tc.question}, revision, g), false, nil)
 			var got []End
 			for _, hit := range hits {
 				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
@@ -264,14 +264,14 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})
 	}
-	hits := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false)
+	hits := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil)
 	if len(hits) != 6 || hits[0].Path != "путь/00.go" || hits[5].Path != "путь/05.go" {
 		t.Fatalf("%+v", hits)
 	}
 	for i, j := 0, len(g.Nodes)-1; i < j; i, j = i+1, j-1 {
 		g.Nodes[i], g.Nodes[j] = g.Nodes[j], g.Nodes[i]
 	}
-	again := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false)
+	again := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil)
 	if !reflect.DeepEqual(hits, again) {
 		t.Fatalf("order changed: %+v", again)
 	}
@@ -284,7 +284,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 1, To: 0, Kind: "calls", CallLine: i + 3})
 	}
-	hits = firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g), false)
+	hits = firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g), false, nil)
 	data, _ := json.Marshal(hits)
 	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
 		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))
@@ -300,7 +300,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 4, EndLine: 6},
 		Score:      0.9,
 	}}, g)
-	hits = firstScreen(nil, groups, false)
+	hits = firstScreen(nil, groups, false, nil)
 	data, _ = json.Marshal(hits)
 	want := []End{
 		{Path: "other/price.go", Symbol: "Price", Line: 7},

@@ -121,7 +121,7 @@ func TestImpactCandidates(t *testing.T) {
 		left[render].reasons = append(left[render].reasons, reason)
 		allowedLeft = append(allowedLeft, reason)
 	}
-	hits := firstScreen(left, right, false)
+	hits := firstScreen(left, right, false, nil)
 	data, _ := json.Marshal(hits)
 	var renders []Hit
 	var git, similarity, reservedLeft bool
@@ -174,7 +174,7 @@ func TestImpactCandidates(t *testing.T) {
 	t.Logf("comparison: %d hits, %d JSON characters; render A then B", len(hits), utf8.RuneCount(data))
 
 	sameLeft, sameRight := impactCandidates(changes[1:2], nil, nil, revision, revision)
-	sameHits := firstScreen(sameLeft, sameRight, true)
+	sameHits := firstScreen(sameLeft, sameRight, true, nil)
 	var replacement []Hit
 	for _, hit := range sameHits {
 		if hit.Path == "client.js" && hit.Line == 5 {
@@ -194,9 +194,134 @@ func TestImpactCandidates(t *testing.T) {
 			addCandidate(a, revision, End{Path: fmt.Sprintf("a%d", i)}, 0, 2, Reason{Source: "git", Kind: "deleted"})
 		}
 		addCandidate(b, revision, End{Path: "z"}, 0, 2, Reason{Source: "git", Kind: "added"})
-		got := firstScreen(a, b, false)
+		got := firstScreen(a, b, false, nil)
 		if len(got) != 6 || got[5].Path != "z" {
 			t.Fatalf("missing git side: %+v", got)
+		}
+	})
+
+	t.Run("question reserves call reason on both sides", func(t *testing.T) {
+		a, b := impactCandidates(changes, &before, &after, "before-sha", "after-sha")
+		for _, groups := range []map[End]*candidate{a, b} {
+			for i, r := range groups[render].reasons {
+				if r.To != nil && r.To.Symbol == "run" {
+					to := *r.To
+					to.Symbol = "historyGoalFor"
+					groups[render].reasons[i].To = &to
+				}
+			}
+		}
+		for i := 0; i < 40; i++ {
+			r := wantLeft[0]
+			r.CallLine = 100 + i
+			a[render].reasons = append(a[render].reasons, r)
+		}
+		baseline := firstScreen(a, b, false, nil)
+		if other := firstScreen(a, b, false, questionWords("unknown", &before, &after)); !reflect.DeepEqual(baseline, other) {
+			t.Fatalf("unmatched question changed selection: %+v", other)
+		}
+		for _, hit := range baseline {
+			for _, r := range hit.Reasons {
+				if hit.Revision == "before-sha" && hit.Symbol == "render" && r.To != nil && r.To.Symbol == "historyGoalFor" && r.Change == "touched" {
+					t.Fatalf("test does not create reason pressure: %+v", baseline)
+				}
+			}
+		}
+		words := questionWords("Что изменилось для pkg.historyGoalFor?", &before, &after)
+		got := firstScreen(a, b, false, words)
+		data, _ := json.Marshal(got)
+		found := map[string]bool{}
+		for _, hit := range got {
+			for _, r := range hit.Reasons {
+				if hit.Path == render.Path && hit.Symbol == render.Symbol && r.Kind == "calls" &&
+					r.To != nil && r.To.Symbol == "historyGoalFor" && r.Change == "touched" {
+					found[hit.Revision] = true
+				}
+			}
+		}
+		if !found["before-sha"] || !found["after-sha"] || len(got) > 6 || utf8.RuneCount(data) > 3000 {
+			t.Fatalf("missing named calls: %+v, chars=%d", got, utf8.RuneCount(data))
+		}
+	})
+
+	t.Run("question reserves patch name without target graph", func(t *testing.T) {
+		old := before
+		old.Nodes = append(append([]graph.Node(nil), before.Nodes...),
+			graph.Node{File: "history.js", Name: "historyGoalFor", Type: "function", Line: 1},
+			graph.Node{File: "other.js", Name: "historyGoalForExtra", Type: "function", Line: 1})
+		diffs := append([]source.FileDiff(nil), changes...)
+		diffs = append(diffs, source.FileDiff{Path: "new.js", Kind: "modified", Hunks: []source.Hunk{{
+			After: source.DiffSide{Start: 1, Lines: []string{"historyGoalForExtra(); historyGoalFor()"}},
+		}}})
+		a, b := impactCandidates(diffs, &old, nil, "before-sha", "after-sha")
+		for i := 0; i < 10; i++ {
+			addCandidate(a, "before-sha", End{Path: fmt.Sprintf("caller%02d.js", i), Symbol: "caller", Line: 1},
+				0, 4, Reason{Source: "graph", Kind: "calls", From: &End{Symbol: "caller"}, To: &End{Symbol: "format"}, CallLine: 2})
+		}
+		baseline := firstScreen(a, b, false, nil)
+		for _, hit := range baseline {
+			if hit.Symbol == "historyGoalFor" || hit.Symbol == "historyGoalForExtra" {
+				t.Fatalf("test does not create address pressure: %+v", baseline)
+			}
+		}
+		got := firstScreen(a, b, false, questionWords("Что изменилось для historyGoalFor?", &old, nil))
+		data, _ := json.Marshal(got)
+		found := false
+		for _, hit := range got {
+			for _, r := range hit.Reasons {
+				found = found || hit.Revision == "after-sha" && hit.Symbol == "historyGoalFor" && r.Source == "patch" && r.Kind == "name"
+				if hit.Symbol == "historyGoalForExtra" && r.Source == "patch" && r.Kind == "name" {
+					t.Fatalf("reserved a substring: %+v", got)
+				}
+			}
+		}
+		if !found || len(got) > 6 || utf8.RuneCount(data) > 3000 {
+			t.Fatalf("missing patch name: %+v, chars=%d", got, utf8.RuneCount(data))
+		}
+	})
+
+	t.Run("changed calls precede named unchanged calls", func(t *testing.T) {
+		a, b := make(map[End]*candidate), make(map[End]*candidate)
+		for i := 0; i < 7; i++ {
+			from := End{Path: fmt.Sprintf("caller%02d.js", i), Symbol: "caller", Line: 1}
+			to := End{Symbol: "other"}
+			change := "removed"
+			if i == 6 {
+				from.Symbol = "wanted"
+				change = ""
+			}
+			addCandidate(a, "before-sha", from, 0, 4, Reason{Source: "graph", Kind: "calls", From: &from, To: &to, Change: change})
+		}
+		got := firstScreen(a, b, false, questionWords("wanted", nil))
+		for _, hit := range got {
+			if hit.Symbol == "wanted" {
+				t.Fatalf("unchanged call displaced changed call: %+v", got)
+			}
+		}
+		delete(a, End{Path: "caller00.js", Symbol: "caller", Line: 1})
+		for i := 1; i < 6; i++ {
+			delete(a, End{Path: fmt.Sprintf("caller%02d.js", i), Symbol: "caller", Line: 1})
+		}
+		for i := 0; i < 7; i++ {
+			from := End{Path: fmt.Sprintf("other%02d.js", i), Symbol: "other", Line: 1}
+			addCandidate(a, "before-sha", from, 0, 4, Reason{Source: "graph", Kind: "calls", From: &from, To: &End{Symbol: "target"}})
+		}
+		got = firstScreen(a, b, false, questionWords("wanted", nil))
+		found := false
+		for _, hit := range got {
+			found = found || hit.Symbol == "wanted"
+		}
+		if !found {
+			t.Fatalf("caller name not reserved: %+v", got)
+		}
+	})
+
+	t.Run("question words use both graphs", func(t *testing.T) {
+		a := &graph.Graph{Nodes: []graph.Node{{File: "one/first.go"}}}
+		b := &graph.Graph{Nodes: []graph.Node{{File: "two/second.go"}}}
+		words := questionWords("first.go second.go pkg.run", nil, a, b)
+		if exactName("go", words) || !exactName("run", words) || exactName("runner", words) {
+			t.Fatalf("unexpected words: %+v", words)
 		}
 	})
 
