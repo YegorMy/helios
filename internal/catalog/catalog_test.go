@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/YegorMy/helios/internal/semantic"
 )
@@ -176,14 +177,14 @@ func TestDeltaViews(t *testing.T) {
 	first := Delta{View: View{Contract: contract, Version: "first-v", PolicyDigest: "first-p", ContentDigest: "first-c"}, Changes: []Change{
 		{Path: "changed", Digest: "first-changed"}, {Path: "deleted", Deleted: true}, {Path: "empty", Digest: "first-empty"},
 	}}
-	if err := c.SaveDelta(ctx, "first", "p", first, deltaResult); err != nil {
+	if err := c.SaveDelta(ctx, "first", ownedBy("p"), first, deltaResult); err != nil {
 		t.Fatal(err)
 	}
 	second := Delta{View: View{Contract: contract, Version: "second-v", PolicyDigest: "second-p", ContentDigest: "second-c"}}
-	if err := c.SaveDelta(ctx, "second", "p", second, semantic.Result{}); err != nil {
+	if err := c.SaveDelta(ctx, "second", ownedBy("p"), second, semantic.Result{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SaveDelta(ctx, "first", "p", first, deltaResult); err == nil {
+	if err := c.SaveDelta(ctx, "first", ownedBy("p"), first, deltaResult); err == nil {
 		t.Fatal("replaced published view")
 	}
 	if err := c.Close(); err != nil {
@@ -281,6 +282,8 @@ func catalogFragment(path, input string, line int) semantic.Fragment {
 	return semantic.Fragment{Path: path, Input: input, Text: input, StartLine: line, EndLine: line + 1, Language: "go", Kind: "function", Scope: input}
 }
 
+func ownedBy(owner string) Retention { return Retention{Owner: &owner} }
+
 type viewCase struct {
 	name        string
 	view        View
@@ -335,13 +338,13 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 	}
 	firstResult := prepare([]semantic.Fragment{fragment("main", "B", 11)})
 	first := View{Contract: contract, Version: "first", PolicyDigest: "first-p", ContentDigest: "first-c"}
-	if err := c.SaveDelta(ctx, "first", "p", Delta{View: first, Changes: []Change{
+	if err := c.SaveDelta(ctx, "first", ownedBy("p"), Delta{View: first, Changes: []Change{
 		{Path: "main", Digest: "B"}, {Path: "gone", Deleted: true}, {Path: "stale", Digest: "empty"},
 	}}, firstResult); err != nil {
 		t.Fatal(err)
 	}
 	second := View{Contract: contract, Version: "second", PolicyDigest: "second-p", ContentDigest: "second-c"}
-	if err := c.SaveDelta(ctx, "second", "p", Delta{View: second, Changes: []Change{{Path: "stale", Deleted: true}}}, semantic.Result{}); err != nil {
+	if err := c.SaveDelta(ctx, "second", ownedBy("p"), Delta{View: second, Changes: []Change{{Path: "stale", Deleted: true}}}, semantic.Result{}); err != nil {
 		t.Fatal(err)
 	}
 	*sent = nil
@@ -416,13 +419,13 @@ func TestAdvanceDeltaPreservesOtherPaths(t *testing.T) {
 	}
 	firstResult := prepare([]semantic.Fragment{catalogFragment("a", "X", 10), catalogFragment("b", "Y", 12), catalogFragment("d", "D", 14)})
 	first := View{Contract: contract, Version: "first", PolicyDigest: "first-p", ContentDigest: "first-c"}
-	if err := c.SaveDelta(ctx, "first", "p", Delta{View: first, Changes: []Change{
+	if err := c.SaveDelta(ctx, "first", ownedBy("p"), Delta{View: first, Changes: []Change{
 		{Path: "a", Digest: "X"}, {Path: "b", Digest: "Y"}, {Path: "d", Digest: "D"},
 	}}, firstResult); err != nil {
 		t.Fatal(err)
 	}
 	second := View{Contract: contract, Version: "second", PolicyDigest: "second-p", ContentDigest: "second-c"}
-	if err := c.SaveDelta(ctx, "second", "p", Delta{View: second}, semantic.Result{}); err != nil {
+	if err := c.SaveDelta(ctx, "second", ownedBy("p"), Delta{View: second}, semantic.Result{}); err != nil {
 		t.Fatal(err)
 	}
 	*sent = nil
@@ -500,14 +503,14 @@ func TestViewOwnersRelease(t *testing.T) {
 	}
 	firstResult := prepare([]semantic.Fragment{catalogFragment("x", "X", 3), catalogFragment("x", "D", 5)})
 	first := View{FamilyID: id, Contract: contract, Version: "first", PolicyDigest: "first-p", ContentDigest: "first-c"}
-	if err := c.SaveDelta(ctx, "first", "p", Delta{View: first, Changes: []Change{
+	if err := c.SaveDelta(ctx, "first", ownedBy("p"), Delta{View: first, Changes: []Change{
 		{Path: "a", Deleted: true}, {Path: "x", Digest: "XD"},
 	}}, firstResult); err != nil {
 		t.Fatal(err)
 	}
 	secondResult := prepare([]semantic.Fragment{catalogFragment("d", "D", 7)})
 	second := View{FamilyID: id, Contract: contract, Version: "second", PolicyDigest: "second-p", ContentDigest: "second-c"}
-	if err := c.SaveDelta(ctx, "second", "p", Delta{View: second, Changes: []Change{{Path: "d", Digest: "D"}}}, secondResult); err != nil {
+	if err := c.SaveDelta(ctx, "second", ownedBy("p"), Delta{View: second, Changes: []Change{{Path: "d", Digest: "D"}}}, secondResult); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -580,5 +583,121 @@ func TestViewOwnersRelease(t *testing.T) {
 		{"", base, []File{{"a", "A"}}, baseResult.Occurrences, [][]float32{{65, -65}}},
 		{"second", second, []File{{"a", "A"}, {"d", "D"}},
 			[]semantic.Occurrence{baseResult.Occurrences[0], secondResult.Occurrences[0]}, [][]float32{{65, -65}, {68, -68}}},
+	})
+}
+
+func TestIndependentViewCache(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	c, err := Create(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := semantic.Contract{Embedder: semantic.EmbedderOptions{Protocol: "test", Dimensions: 2}, CharsPerToken: 4}
+	id := contract.ID()
+	prepare, _ := catalogPrepare(t, ctx, c, id)
+	baseResult := prepare([]semantic.Fragment{catalogFragment("a", "A", 1)})
+	base := View{FamilyID: id, Contract: contract, Version: "base"}
+	if err := c.SaveBase(ctx, Base{View: base, Files: []File{{"a", "A"}}}, baseResult); err != nil {
+		t.Fatal(err)
+	}
+	day0 := time.Date(2026, 1, 1, 12, 0, 0, 123, time.UTC)
+	day := func(n int) time.Time { return day0.Add(time.Duration(n) * 24 * time.Hour) }
+	firstResult := prepare([]semantic.Fragment{catalogFragment("x", "X", 3)})
+	first := View{FamilyID: id, Contract: contract, Version: "first"}
+	if err := c.SaveDelta(ctx, "first", Retention{CacheAt: &day0}, Delta{View: first, Changes: []Change{
+		{Path: "a", Deleted: true}, {Path: "x", Digest: "X"},
+	}}, firstResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddOwner(ctx, id, "first", "client"); err != nil {
+		t.Fatal(err)
+	}
+	secondResult := prepare([]semantic.Fragment{catalogFragment("y", "Y", 5)})
+	second := View{FamilyID: id, Contract: contract, Version: "second"}
+	if err := c.SaveDelta(ctx, "second", ownedBy("watch"), Delta{View: second, Changes: []Change{
+		{Path: "y", Digest: "Y"},
+	}}, secondResult); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := c.ExpiredCaches(ctx, day(0))
+	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "first", day0, false}}) {
+		t.Fatalf("owner publication created cache: %#v, %v", expired, err)
+	}
+	if err := c.KeepCache(ctx, id, "second", day0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveOwner(ctx, id, "second", "watch"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.KeepCache(ctx, id, "second", day(4)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AdvanceBase(ctx, base, nil, semantic.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AdvanceDelta(ctx, "first", first, nil, semantic.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	firstCase := viewCase{"first", first, []File{{"x", "X"}}, firstResult.Occurrences, [][]float32{{88, -88}}}
+	secondCase := viewCase{"second", second, []File{{"a", "A"}, {"y", "Y"}},
+		[]semantic.Occurrence{baseResult.Occurrences[0], secondResult.Occurrences[0]}, [][]float32{{65, -65}, {89, -89}}}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
+	expired, err = c.ExpiredCaches(ctx, day(8).Add(-7*24*time.Hour))
+	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "first", day0, false}}) {
+		t.Fatalf("day 8: %#v, %v", expired, err)
+	}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
+	if err := c.RemoveCache(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{firstCase, secondCase})
+	if err := c.RemoveOwner(ctx, id, "first", "client"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.View(ctx, contract, "first"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("first view after client leaves: %v", err)
+	}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{secondCase})
+	expired, err = c.ExpiredCaches(ctx, day(4))
+	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "second", day(4), true}}) {
+		t.Fatalf("inclusive boundary: %#v, %v", expired, err)
+	}
+	expired, err = c.ExpiredCaches(ctx, day(12).Add(-7*24*time.Hour))
+	if err != nil || !reflect.DeepEqual(expired, []ExpiredCache{{id, "second", day(4), true}}) {
+		t.Fatalf("day 12: %#v, %v", expired, err)
+	}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{secondCase})
+	if err := c.RemoveCache(ctx, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.View(ctx, contract, "second"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("second view after cache removal: %v", err)
+	}
+	keys := []semantic.Key{baseResult.Occurrences[0].Key, firstResult.Occurrences[0].Key, secondResult.Occurrences[0].Key}
+	found, err := c.Find(ctx, id, keys)
+	if _, ok := found[keys[0]]; err != nil || len(found) != 1 || !ok {
+		t.Fatalf("remaining keys: %v, %v", found, err)
+	}
+	var views, files, occurrences, owners, caches int
+	if err := c.db.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM views), (SELECT count(*) FROM files),
+ (SELECT count(*) FROM occurrences), (SELECT count(*) FROM view_owners),
+ (SELECT count(*) FROM view_cache)`).Scan(&views, &files, &occurrences, &owners, &caches); err != nil {
+		t.Fatal(err)
+	}
+	if views != 1 || files != 1 || occurrences != 1 || owners != 0 || caches != 0 {
+		t.Fatalf("remaining rows: views=%d files=%d occurrences=%d owners=%d caches=%d", views, files, occurrences, owners, caches)
+	}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{
+		{"", base, []File{{"a", "A"}}, baseResult.Occurrences, [][]float32{{65, -65}}},
 	})
 }

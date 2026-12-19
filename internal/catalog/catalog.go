@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/YegorMy/helios/internal/semantic"
 	_ "modernc.org/sqlite"
@@ -47,6 +48,18 @@ type Change struct {
 type Delta struct {
 	View
 	Changes []Change
+}
+
+type Retention struct {
+	Owner   *string
+	CacheAt *time.Time
+}
+
+type ExpiredCache struct {
+	FamilyID    string
+	Name        string
+	UsedAt      time.Time
+	DeletesView bool
 }
 
 func connect(path string) (*Catalog, error) {
@@ -92,6 +105,10 @@ CREATE TABLE views (
 CREATE TABLE view_owners (
   family TEXT NOT NULL, view TEXT NOT NULL, owner TEXT NOT NULL,
   PRIMARY KEY (family, view, owner), FOREIGN KEY (family, view) REFERENCES views(family, name)
+);
+CREATE TABLE view_cache (
+  family TEXT NOT NULL, view TEXT NOT NULL, used_seconds INTEGER NOT NULL, used_nanos INTEGER NOT NULL,
+  PRIMARY KEY (family, view), FOREIGN KEY (family, view) REFERENCES views(family, name)
 );
 CREATE TABLE files (
   family TEXT NOT NULL, view TEXT NOT NULL, path TEXT NOT NULL, digest TEXT,
@@ -162,9 +179,12 @@ func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Resul
 }
 
 // SaveDelta publishes a named view containing only changed paths.
-func (c *Catalog) SaveDelta(ctx context.Context, name, owner string, delta Delta, result semantic.Result) error {
+func (c *Catalog) SaveDelta(ctx context.Context, name string, retention Retention, delta Delta, result semantic.Result) error {
 	if name == "" {
 		return fmt.Errorf("delta name is empty")
+	}
+	if retention.Owner == nil && retention.CacheAt == nil {
+		return fmt.Errorf("delta requires a retention basis")
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -175,8 +195,15 @@ func (c *Catalog) SaveDelta(ctx context.Context, name, owner string, delta Delta
 	if err := insertView(ctx, tx, id, name, delta.View); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO view_owners VALUES (?, ?, ?)`, id, name, owner); err != nil {
-		return err
+	if retention.Owner != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO view_owners VALUES (?, ?, ?)`, id, name, *retention.Owner); err != nil {
+			return err
+		}
+	}
+	if retention.CacheAt != nil {
+		if err := keepCache(ctx, tx, id, name, *retention.CacheAt); err != nil {
+			return err
+		}
 	}
 	for _, change := range delta.Changes {
 		var digest any = change.Digest
@@ -202,8 +229,57 @@ func (c *Catalog) AddOwner(ctx context.Context, familyID, name, owner string) er
 	return err
 }
 
-// RemoveOwner deletes the view and its unreferenced vectors when its last owner leaves.
+// KeepCache retains a named view or records its latest independent use.
+func (c *Catalog) KeepCache(ctx context.Context, familyID, name string, usedAt time.Time) error {
+	if name == "" {
+		return fmt.Errorf("delta name is empty")
+	}
+	return keepCache(ctx, c.db, familyID, name, usedAt)
+}
+
+func keepCache(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, familyID, name string, usedAt time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO view_cache VALUES (?, ?, ?, ?)
+ON CONFLICT (family, view) DO UPDATE SET used_seconds = excluded.used_seconds, used_nanos = excluded.used_nanos`,
+		familyID, name, usedAt.Unix(), usedAt.Nanosecond())
+	return err
+}
+
+// ExpiredCaches lists cache entries at or before the supplied boundary.
+func (c *Catalog) ExpiredCaches(ctx context.Context, boundary time.Time) ([]ExpiredCache, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT c.family, c.view, c.used_seconds, c.used_nanos,
+NOT EXISTS (SELECT 1 FROM view_owners o WHERE o.family = c.family AND o.view = c.view)
+FROM view_cache c WHERE (c.used_seconds, c.used_nanos) <= (?, ?) ORDER BY c.family, c.view`,
+		boundary.Unix(), boundary.Nanosecond())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var expired []ExpiredCache
+	for rows.Next() {
+		var entry ExpiredCache
+		var seconds, nanos int64
+		if err := rows.Scan(&entry.FamilyID, &entry.Name, &seconds, &nanos, &entry.DeletesView); err != nil {
+			return nil, err
+		}
+		entry.UsedAt = time.Unix(seconds, nanos).UTC()
+		expired = append(expired, entry)
+	}
+	return expired, rows.Err()
+}
+
+// RemoveCache removes only the cache basis for a named view.
+func (c *Catalog) RemoveCache(ctx context.Context, familyID, name string) error {
+	return c.removeBasis(ctx, familyID, name, "", true)
+}
+
+// RemoveOwner removes only the specified owner from a named view.
 func (c *Catalog) RemoveOwner(ctx context.Context, familyID, name, owner string) error {
+	return c.removeBasis(ctx, familyID, name, owner, false)
+}
+
+func (c *Catalog) removeBasis(ctx context.Context, familyID, name, owner string, cache bool) error {
 	if name == "" {
 		return fmt.Errorf("delta name is empty")
 	}
@@ -212,7 +288,12 @@ func (c *Catalog) RemoveOwner(ctx context.Context, familyID, name, owner string)
 		return err
 	}
 	defer tx.Rollback()
-	removed, err := tx.ExecContext(ctx, `DELETE FROM view_owners WHERE family = ? AND view = ? AND owner = ?`, familyID, name, owner)
+	var removed sql.Result
+	if cache {
+		removed, err = tx.ExecContext(ctx, `DELETE FROM view_cache WHERE family = ? AND view = ?`, familyID, name)
+	} else {
+		removed, err = tx.ExecContext(ctx, `DELETE FROM view_owners WHERE family = ? AND view = ? AND owner = ?`, familyID, name, owner)
+	}
 	if err != nil {
 		return err
 	}
@@ -224,32 +305,40 @@ func (c *Catalog) RemoveOwner(ctx context.Context, familyID, name, owner string)
 		return sql.ErrNoRows
 	}
 	var remaining bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM view_owners WHERE family = ? AND view = ?)`, familyID, name).Scan(&remaining); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM view_owners WHERE family = ?1 AND view = ?2)
+OR EXISTS(SELECT 1 FROM view_cache WHERE family = ?1 AND view = ?2)`, familyID, name).Scan(&remaining); err != nil {
 		return err
 	}
 	if !remaining {
-		keys := make(map[semantic.Key]struct{})
-		rows, err := tx.QueryContext(ctx, `SELECT key FROM occurrences WHERE family = ? AND view = ?`, familyID, name)
-		if err != nil {
-			return err
-		}
-		if err := collectKeys(rows, keys); err != nil {
-			return err
-		}
-		for _, query := range []string{
-			`DELETE FROM occurrences WHERE family = ? AND view = ?`,
-			`DELETE FROM files WHERE family = ? AND view = ?`,
-			`DELETE FROM views WHERE family = ? AND name = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, query, familyID, name); err != nil {
-				return err
-			}
-		}
-		if err := releaseKeys(ctx, tx, familyID, keys); err != nil {
+		if err := deleteView(ctx, tx, familyID, name); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func deleteView(ctx context.Context, tx *sql.Tx, familyID, name string) error {
+	keys := make(map[semantic.Key]struct{})
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM occurrences WHERE family = ? AND view = ?`, familyID, name)
+	if err != nil {
+		return err
+	}
+	if err := collectKeys(rows, keys); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM occurrences WHERE family = ? AND view = ?`,
+		`DELETE FROM files WHERE family = ? AND view = ?`,
+		`DELETE FROM views WHERE family = ? AND name = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, query, familyID, name); err != nil {
+			return err
+		}
+	}
+	if err := releaseKeys(ctx, tx, familyID, keys); err != nil {
+		return err
+	}
+	return nil
 }
 
 // AdvanceDelta updates only the supplied paths in an existing named view.
