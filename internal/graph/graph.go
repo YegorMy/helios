@@ -65,7 +65,7 @@ var queries = []struct {
 }{
 	{"files", "MATCH (f:File) RETURN f.file_path"},
 	{"defines", "MATCH (a)-[:DEFINES]->(b) RETURN a.file_path,b.name,b.start_line,b.label,b.end_line"},
-	{"calls", "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,r.line"},
+	{"calls", "MATCH (a)-[r:CALLS]->(b) RETURN a.file_path,a.name,a.start_line,a.label,b.file_path,b.name,b.start_line,b.label,r.line,r.strategy"},
 	{"imports", "MATCH (a)-[:IMPORTS]->(b) RETURN a.file_path,b.file_path"},
 	{"reexports", "MATCH (a)-[:IMPORTS_VIA_REEXPORT]->(b) RETURN a.file_path,b.file_path"},
 }
@@ -140,7 +140,7 @@ func Extract(ctx context.Context, executable, root, prefix string) (Graph, error
 			if err := run(&page, args...); err != nil {
 				return Graph{}, err
 			}
-			width := map[string]int{"files": 1, "defines": 5, "calls": 9, "imports": 2, "reexports": 2}[q.name]
+			width := map[string]int{"files": 1, "defines": 5, "calls": 10, "imports": 2, "reexports": 2}[q.name]
 			for _, r := range page.Rows {
 				if len(r) < width {
 					return Graph{}, fmt.Errorf("CBM %s returned a short row", q.name)
@@ -244,6 +244,9 @@ func normalize(rows map[string][]row, prefix string) Graph {
 		return i, true
 	}
 	for _, r := range rows["calls"] {
+		if strategy := text(r[9]); strategy == "unique_name" || strategy == "suffix_match" {
+			continue
+		}
 		from, ok := endpoint(r[:4])
 		to, target := endpoint(r[4:8])
 		if ok && target {
