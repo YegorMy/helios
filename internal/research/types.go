@@ -1,13 +1,16 @@
 package research
 
+import "github.com/YegorMy/helios/internal/source"
+
 type Query struct {
-	Question  string   `json:"question,omitempty"`
-	Revision  string   `json:"revision,omitempty"`
-	Paths     []string `json:"paths,omitempty"`
-	Symbols   []string `json:"symbols,omitempty"`
-	Relation  string   `json:"relation,omitempty"`
-	Direction string   `json:"direction,omitempty"`
-	Local     bool     `json:"local,omitempty"`
+	Question  string            `json:"question,omitempty"`
+	Revision  string            `json:"revision,omitempty"`
+	Paths     []string          `json:"paths,omitempty"`
+	Symbols   []string          `json:"symbols,omitempty"`
+	Relation  string            `json:"relation,omitempty"`
+	Direction string            `json:"direction,omitempty"`
+	Local     bool              `json:"local,omitempty"`
+	Shown     source.ShownLines `json:"shown,omitempty"`
 }
 
 type Result struct {

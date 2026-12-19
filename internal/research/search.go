@@ -57,6 +57,13 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if len(q.Shown) > 0 {
+		for end := range groups {
+			if end.Line > 0 && q.Shown.Intersects(end.Path, source.LineRange{Start: end.Line, End: end.Line}) {
+				delete(groups, end)
+			}
+		}
+	}
 	result.Hits = firstScreen(groups)
 	return result, nil
 }

@@ -1,8 +1,8 @@
 package source
 
 type LineRange struct {
-	Start int
-	End   int
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type ShownLines map[string][]LineRange

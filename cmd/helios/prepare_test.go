@@ -164,6 +164,10 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if !reflect.DeepEqual(result.Hits, want) {
 		t.Fatalf("hits: %+v, want %+v", result.Hits, want)
 	}
+	shown := query(`{"question":"new second first","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
+	if shown.Graph != result.Graph || shown.Semantic != result.Semantic || !reflect.DeepEqual(shown.Hits, want[1:]) {
+		t.Fatalf("shown: %+v, want hits %+v", shown, want[1:])
+	}
 	local := query(`{"question":"new second first","revision":"` + b + `","local":true}`)
 	if local.Graph != result.Graph || local.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || len(local.Hits) != 0 {
 		t.Fatalf("local: %+v", local)
