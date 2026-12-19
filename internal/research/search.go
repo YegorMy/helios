@@ -282,91 +282,87 @@ func firstScreen(groups map[End]*candidate) []Hit {
 		})
 	}
 
-	selected := make([]Hit, len(candidates))
-	count := 0
-	hits := func() []Hit {
-		result := []Hit{}
-		for _, hit := range selected {
-			if len(hit.Reasons) > 0 {
-				result = append(result, hit)
-			}
-		}
-		return result
-	}
+	selected := []Hit{}
+	indices := []int{}
 	add := func(i int, reason Reason) bool {
-		hit := &selected[i]
-		for _, existing := range hit.Reasons {
-			if reasonKey(existing) == reasonKey(reason) {
-				return true
-			}
-		}
-		newHit := len(hit.Reasons) == 0
+		pos := sort.SearchInts(indices, i)
+		newHit := pos == len(indices) || indices[pos] != i
 		if newHit {
-			if count == 6 {
+			if len(selected) == 6 {
 				return false
 			}
-			*hit = candidates[i].hit
+			indices = append(indices, 0)
+			copy(indices[pos+1:], indices[pos:])
+			indices[pos] = i
+			selected = append(selected, Hit{})
+			copy(selected[pos+1:], selected[pos:])
+			selected[pos] = candidates[i].hit
+		} else {
+			for _, existing := range selected[pos].Reasons {
+				if reasonKey(existing) == reasonKey(reason) {
+					return true
+				}
+			}
 		}
-		hit.Reasons = append(hit.Reasons, reason)
-		data, _ := json.Marshal(hits())
+		selected[pos].Reasons = append(selected[pos].Reasons, reason)
+		data, _ := json.Marshal(selected)
 		if utf8.RuneCount(data) > 3000 {
-			hit.Reasons = hit.Reasons[:len(hit.Reasons)-1]
+			if newHit {
+				indices = append(indices[:pos], indices[pos+1:]...)
+				selected = append(selected[:pos], selected[pos+1:]...)
+			} else {
+				selected[pos].Reasons = selected[pos].Reasons[:len(selected[pos].Reasons)-1]
+			}
 			return false
-		}
-		if newHit {
-			count++
 		}
 		return true
 	}
 
-	for _, kind := range []string{"exact", "calls", "similarity"} {
-		found := false
-		for pass := 0; pass < 2 && !found; pass++ {
-			for i, c := range candidates {
-				if (len(selected[i].Reasons) > 0) != (pass == 0) {
-					continue
-				}
-				for _, reason := range c.reasons {
-					match := kind == "exact" && c.rank == 3 && reason.Source == "graph" && (reason.Kind == "definition" || reason.Kind == "file") ||
-						kind == "calls" && reason.Source == "graph" && reason.Kind == "calls" ||
-						kind == "similarity" && reason.Source == "semantic" && reason.Kind == "similarity"
-					if match && add(i, reason) {
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-			}
-		}
-	}
-	for i, c := range candidates {
-		if len(selected[i].Reasons) == 0 {
-			for _, reason := range c.reasons {
-				if add(i, reason) {
-					break
-				}
-			}
-		}
-	}
-	for pass := 0; pass < 2; pass++ {
+	reserve := func(kind string) {
 		for i, c := range candidates {
-			if len(selected[i].Reasons) == 0 {
-				continue
-			}
 			for _, reason := range c.reasons {
-				sameKind := false
-				for _, existing := range selected[i].Reasons {
-					if existing.Source == reason.Source && existing.Kind == reason.Kind {
-						sameKind = true
-						break
-					}
-				}
-				if (pass == 0) != sameKind {
-					add(i, reason)
+				match := kind == "exact" && c.rank == 3 && (reason.Kind == "definition" || reason.Kind == "file") ||
+					kind == reason.Kind
+				if match && add(i, reason) {
+					return
 				}
 			}
+		}
+	}
+	reserve("exact")
+	reserve("calls")
+	reserve("similarity")
+	for i, c := range candidates {
+		if len(selected) == 6 {
+			break
+		}
+		pos := sort.SearchInts(indices, i)
+		if pos < len(indices) && indices[pos] == i {
+			continue
+		}
+		for _, reason := range c.reasons {
+			if add(i, reason) {
+				break
+			}
+		}
+	}
+	for pos, i := range indices {
+		for _, reason := range candidates[i].reasons {
+			sameKind := false
+			for _, existing := range selected[pos].Reasons {
+				if existing.Source == reason.Source && existing.Kind == reason.Kind {
+					sameKind = true
+					break
+				}
+			}
+			if !sameKind {
+				add(i, reason)
+			}
+		}
+	}
+	for _, i := range indices {
+		for _, reason := range candidates[i].reasons {
+			add(i, reason)
 		}
 	}
 	for i := range selected {
@@ -374,7 +370,7 @@ func firstScreen(groups map[End]*candidate) []Hit {
 			return reasonKey(selected[i].Reasons[a]) < reasonKey(selected[i].Reasons[b])
 		})
 	}
-	return hits()
+	return selected
 }
 
 func reasonKey(reason Reason) string {
