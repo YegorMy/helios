@@ -10,7 +10,13 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, query []float32, limit int) (WorktreeState, []semantic.Match, error) {
+type SemanticSearchRequest struct {
+	Query []float32
+	Limit int
+	Shown source.ShownLines
+}
+
+func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, request SemanticSearchRequest) (WorktreeState, []semantic.Match, error) {
 	capture, err := s.CaptureWorktree(ctx, c, contract, func(string, []byte) error { return nil })
 	if err != nil {
 		return WorktreeState{}, nil, err
@@ -24,14 +30,14 @@ func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, c
 	for _, change := range capture.Delta.Changes {
 		hidden[change.Path] = struct{}{}
 	}
-	matches, err := searchSemanticView(ctx, c, capture.Previous.FamilyID, name, hidden, query, limit)
+	matches, err := searchSemanticView(ctx, c, capture.Previous.FamilyID, name, hidden, request)
 	if err != nil {
 		return WorktreeState{}, nil, err
 	}
 	return state, matches, nil
 }
 
-func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string, query []float32, limit int) (string, string, []semantic.Match, error) {
+func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string, request SemanticSearchRequest) (string, string, []semantic.Match, error) {
 	selection, policy, err := s.captureSelection()
 	if err != nil {
 		return "", "", nil, err
@@ -53,7 +59,7 @@ func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, c
 			return "", "", nil, err
 		}
 	}
-	matches, err := searchSemanticView(ctx, c, view.FamilyID, name, hidden, query, limit)
+	matches, err := searchSemanticView(ctx, c, view.FamilyID, name, hidden, request)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -95,10 +101,13 @@ func selectSemanticRevisionView(ctx context.Context, c *catalog.Catalog, contrac
 	return base, "", CoverageBaseOnly, nil
 }
 
-func searchSemanticView(ctx context.Context, c *catalog.Catalog, familyID, name string, hidden map[string]struct{}, query []float32, limit int) ([]semantic.Match, error) {
-	return semantic.Nearest(query, limit, func(visit func(semantic.Occurrence, []float32) error) error {
+func searchSemanticView(ctx context.Context, c *catalog.Catalog, familyID, name string, hidden map[string]struct{}, request SemanticSearchRequest) ([]semantic.Match, error) {
+	return semantic.Nearest(request.Query, request.Limit, func(visit func(semantic.Occurrence, []float32) error) error {
 		return c.Walk(ctx, familyID, name, func(occurrence semantic.Occurrence, vector []float32) error {
 			if _, ok := hidden[occurrence.Path]; ok {
+				return nil
+			}
+			if request.Shown.Intersects(occurrence.Path, source.LineRange{Start: occurrence.StartLine, End: occurrence.EndLine}) {
 				return nil
 			}
 			return visit(occurrence, vector)
