@@ -73,32 +73,7 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			}
 		}
 	}
-	semanticQuestion := q.Question
-	var names []string
-	for _, e := range g.Edges {
-		if e.Kind != "calls" {
-			continue
-		}
-		if exact[e.From] {
-			names = append(names, g.Nodes[e.To].Name)
-		}
-		if exact[e.To] {
-			names = append(names, g.Nodes[e.From].Name)
-		}
-	}
-	sort.Strings(names)
-	seen := make(map[string]bool)
-	for _, name := range names {
-		key := strings.ToLower(name)
-		if name == "" || seen[key] || exactName(name, words) {
-			continue
-		}
-		seen[key] = true
-		semanticQuestion += " " + name
-		if len(seen) == 6 {
-			break
-		}
-	}
+	semanticQuestion := expandQuestion(q.Question, words, exact, g)
 	groups := make(map[End]*candidate)
 	add := func(node graph.Node, rank int, reason Reason) {
 		end := address(node)
@@ -152,6 +127,38 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 		}
 	}
 	return groups, semanticQuestion
+}
+
+func expandQuestion(question string, words []questionWord, exact map[int]bool, g *graph.Graph) string {
+	if len(exact) == 0 {
+		return question
+	}
+	var names []string
+	for _, e := range g.Edges {
+		if e.Kind != "calls" {
+			continue
+		}
+		if exact[e.From] {
+			names = append(names, g.Nodes[e.To].Name)
+		}
+		if exact[e.To] {
+			names = append(names, g.Nodes[e.From].Name)
+		}
+	}
+	sort.Strings(names)
+	seen := make(map[string]bool)
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if name == "" || seen[key] || exactName(name, words) {
+			continue
+		}
+		seen[key] = true
+		question += " " + name
+		if len(seen) == 6 {
+			break
+		}
+	}
+	return question
 }
 
 func address(n graph.Node) End {
