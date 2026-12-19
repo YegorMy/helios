@@ -47,7 +47,6 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 	if graphErr != nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = graphErr.Error()
-		g = nil
 	} else if g == nil {
 		result.Graph.Status = "unavailable"
 		result.Graph.Reason = "not_indexed"
@@ -69,13 +68,30 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 	for i, n := range g.Nodes {
 		if rank := match(n, q, words); rank > 0 {
 			anchors[i] = rank
-			if !q.Local && q.Relation == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 && exactName(n.Name, words) {
+			if q.Relation == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 && exactName(n.Name, words) {
 				exact[i] = true
 			}
 		}
 	}
-	semanticQuestion := expandQuestion(q.Question, words, exact, g)
 	groups := make(map[End]*candidate)
+	var names []string
+	if len(exact) > 0 {
+		for _, e := range g.Edges {
+			if e.Kind != "calls" {
+				continue
+			}
+			if exact[e.From] && !q.Local {
+				names = append(names, g.Nodes[e.To].Name)
+			}
+			if exact[e.To] {
+				addGraphEdge(groups, sha, g, e, e.From, 0)
+				if !q.Local {
+					names = append(names, g.Nodes[e.From].Name)
+				}
+			}
+		}
+	}
+	semanticQuestion := expandQuestion(q.Question, words, names)
 	if q.Relation == "" {
 		for i, rank := range anchors {
 			n := g.Nodes[i]
@@ -135,22 +151,7 @@ func addGraphEdge(groups map[End]*candidate, sha string, g *graph.Graph, e graph
 	addGraphCandidate(groups, sha, g.Nodes[neighbor], rank, Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine})
 }
 
-func expandQuestion(question string, words []questionWord, exact map[int]bool, g *graph.Graph) string {
-	if len(exact) == 0 {
-		return question
-	}
-	var names []string
-	for _, e := range g.Edges {
-		if e.Kind != "calls" {
-			continue
-		}
-		if exact[e.From] {
-			names = append(names, g.Nodes[e.To].Name)
-		}
-		if exact[e.To] {
-			names = append(names, g.Nodes[e.From].Name)
-		}
-	}
+func expandQuestion(question string, words []questionWord, names []string) string {
 	sort.Strings(names)
 	seen := make(map[string]bool)
 	for _, name := range names {

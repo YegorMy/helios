@@ -172,18 +172,24 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 			}
 		})
 	}
-	r = search(t, Query{Question: "Где определена Price?", Local: true})
-	if len(r.Hits) < 3 || r.Hits[0].Symbol != "Price" || r.Hits[1].Symbol != "Price" || r.Hits[2].Symbol != "PriceExtra" {
-		t.Fatalf("exact names should precede partial matches: %+v", r.Hits)
+	want := Hit{
+		Path: "pkg/total.go", Symbol: "Total", Line: 10, Revision: revision,
+		Reasons: []Reason{
+			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 14},
+			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 16},
+		},
 	}
-	for _, hit := range r.Hits {
-		kind := "definition"
-		if hit.Symbol == "" {
-			kind = "file"
-		}
-		if hit.Reasons[0].Source != "graph" || hit.Reasons[0].Kind != kind {
-			t.Fatal(hit)
-		}
+	r = search(t, Query{Question: "Где определена Price?", Local: true})
+	wantLocal := []Hit{
+		{Path: "other/price.go", Symbol: "Price", Line: 7, Revision: revision, Reasons: []Reason{{Source: "graph", Kind: "definition"}}},
+		{Path: "pkg/price.go", Symbol: "Price", Line: 3, Revision: revision, Reasons: []Reason{{Source: "graph", Kind: "definition"}}},
+		{Path: "pkg/price.go", Symbol: "PriceExtra", Line: 20, Revision: revision, Reasons: []Reason{{Source: "graph", Kind: "definition"}}},
+		{Path: "other/price.go", Revision: revision, Reasons: []Reason{{Source: "graph", Kind: "file"}}},
+		{Path: "pkg/price.go", Revision: revision, Reasons: []Reason{{Source: "graph", Kind: "file"}}},
+		want,
+	}
+	if !reflect.DeepEqual(r.Hits, wantLocal) {
+		t.Fatalf("local got %+v, want %+v", r.Hits, wantLocal)
 	}
 	q := Query{Paths: []string{"pkg/price.go"}, Symbols: []string{"Price"}}
 	r = search(t, q)
@@ -192,13 +198,6 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 	}
 	q.Relation, q.Direction = "calls", "incoming"
 	r = search(t, q)
-	want := Hit{
-		Path: "pkg/total.go", Symbol: "Total", Line: 10, Revision: revision,
-		Reasons: []Reason{
-			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 14},
-			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 16},
-		},
-	}
 	if !reflect.DeepEqual(r.Hits, []Hit{want}) {
 		t.Fatalf("got %+v", r.Hits)
 	}
