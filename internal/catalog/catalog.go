@@ -186,6 +186,89 @@ func (c *Catalog) SaveDelta(ctx context.Context, name string, delta Delta, resul
 	return tx.Commit()
 }
 
+// AdvanceDelta updates only the supplied paths in an existing named view.
+func (c *Catalog) AdvanceDelta(ctx context.Context, name string, view View, changes []Change, result semantic.Result) error {
+	if name == "" {
+		return fmt.Errorf("delta name is empty")
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id := view.Contract.ID()
+	updated, err := tx.ExecContext(ctx, `UPDATE views SET version = ?, policy_digest = ?, content_digest = ?
+WHERE family = ? AND name = ?`, view.Version, view.PolicyDigest, view.ContentDigest, id, name)
+	if err != nil {
+		return err
+	}
+	if n, err := updated.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	keys := make(map[semantic.Key]struct{})
+	inherited := make(map[string]bool)
+	for _, change := range changes {
+		rows, err := tx.QueryContext(ctx, `SELECT key FROM occurrences WHERE family = ? AND view = ? AND path = ?`, id, name, change.Path)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return err
+			}
+			var key semantic.Key
+			copy(key[:], raw)
+			keys[key] = struct{}{}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if err := deletePath(ctx, tx, id, name, change.Path); err != nil {
+			return err
+		}
+		var base sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT digest FROM files WHERE family = ? AND view = '' AND path = ?`, id, change.Path).Scan(&base)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		next := sql.NullString{String: change.Digest, Valid: !change.Deleted}
+		if !next.Valid {
+			next.String = ""
+		}
+		if base == next {
+			inherited[change.Path] = true
+			continue
+		}
+		var digest any
+		if next.Valid {
+			digest = next.String
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO files VALUES (?, ?, ?, ?)`, id, name, change.Path, digest); err != nil {
+			return err
+		}
+	}
+	var occurrences []semantic.Occurrence
+	for _, occurrence := range result.Occurrences {
+		if !inherited[occurrence.Path] {
+			occurrences = append(occurrences, occurrence)
+		}
+	}
+	result.Occurrences = occurrences
+	if err := insertResult(ctx, tx, id, name, result); err != nil {
+		return err
+	}
+	if err := releaseKeys(ctx, tx, id, keys); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // AdvanceBase publishes changed paths while preserving each named view.
 func (c *Catalog) AdvanceBase(ctx context.Context, base View, changes []Change, result semantic.Result) error {
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -262,10 +345,7 @@ WHERE v.family = ? AND v.name != ''`, change.Path, change.Path, id)
 		}
 		for _, v := range views {
 			if v.hasDelta && v.delta == next {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM occurrences WHERE family = ? AND view = ? AND path = ?`, id, v.name, change.Path); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = ? AND path = ?`, id, v.name, change.Path); err != nil {
+				if err := deletePath(ctx, tx, id, v.name, change.Path); err != nil {
 					return err
 				}
 			} else if !v.hasDelta && v.base != next {
@@ -283,10 +363,7 @@ FROM occurrences WHERE family = ? AND view = '' AND path = ?`, v.name, id, chang
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM occurrences WHERE family = ? AND view = '' AND path = ?`, id, change.Path); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = '' AND path = ?`, id, change.Path); err != nil {
+		if err := deletePath(ctx, tx, id, "", change.Path); err != nil {
 			return err
 		}
 		if !change.Deleted {
@@ -298,13 +375,28 @@ FROM occurrences WHERE family = ? AND view = '' AND path = ?`, v.name, id, chang
 	if err := insertResult(ctx, tx, id, "", result); err != nil {
 		return err
 	}
+	if err := releaseKeys(ctx, tx, id, keys); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deletePath(ctx context.Context, tx *sql.Tx, id, name, path string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM occurrences WHERE family = ? AND view = ? AND path = ?`, id, name, path); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM files WHERE family = ? AND view = ? AND path = ?`, id, name, path)
+	return err
+}
+
+func releaseKeys(ctx context.Context, tx *sql.Tx, id string, keys map[semantic.Key]struct{}) error {
 	for key := range keys {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vectors WHERE family = ? AND key = ?
 AND NOT EXISTS (SELECT 1 FROM occurrences WHERE family = ? AND key = ?)`, id, key[:], id, key[:]); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func insertView(ctx context.Context, tx *sql.Tx, id, name string, view View) error {

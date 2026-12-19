@@ -248,17 +248,10 @@ func TestDeltaViews(t *testing.T) {
 	}
 }
 
-func TestAdvanceBasePreservesViews(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "catalog.db")
-	c, err := Create(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract := semantic.Contract{Embedder: semantic.EmbedderOptions{Protocol: "test", Dimensions: 2}, CharsPerToken: 4}
-	id := contract.ID()
+func catalogPrepare(t *testing.T, ctx context.Context, c **Catalog, id string) (func([]semantic.Fragment) semantic.Result, *[]string) {
+	t.Helper()
 	find := func(ctx context.Context, keys []semantic.Key) (map[semantic.Key]struct{}, error) {
-		return c.Find(ctx, id, keys)
+		return (*c).Find(ctx, id, keys)
 	}
 	var sent []string
 	embed := func(_ context.Context, inputs []string) ([][]float32, error) {
@@ -281,9 +274,56 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 		}
 		return result
 	}
-	fragment := func(path, input string, line int) semantic.Fragment {
-		return semantic.Fragment{Path: path, Input: input, Text: input, StartLine: line, EndLine: line + 1, Language: "go", Kind: "function", Scope: input}
+	return prepare, &sent
+}
+
+func catalogFragment(path, input string, line int) semantic.Fragment {
+	return semantic.Fragment{Path: path, Input: input, Text: input, StartLine: line, EndLine: line + 1, Language: "go", Kind: "function", Scope: input}
+}
+
+type viewCase struct {
+	name        string
+	view        View
+	files       []File
+	occurrences []semantic.Occurrence
+	vectors     [][]float32
+}
+
+func checkCatalogViews(t *testing.T, ctx context.Context, c *Catalog, contract semantic.Contract, cases []viewCase) {
+	t.Helper()
+	for _, tc := range cases {
+		got, err := c.View(ctx, contract, tc.name)
+		if err != nil || !reflect.DeepEqual(got, tc.view) {
+			t.Fatalf("view %q: %#v err=%v", tc.name, got, err)
+		}
+		files, err := c.Files(ctx, contract.ID(), tc.name)
+		if err != nil || !reflect.DeepEqual(files, tc.files) {
+			t.Fatalf("files %q: %#v err=%v", tc.name, files, err)
+		}
+		var occurrences []semantic.Occurrence
+		var vectors [][]float32
+		err = c.Walk(ctx, contract.ID(), tc.name, func(o semantic.Occurrence, v []float32) error {
+			occurrences = append(occurrences, o)
+			vectors = append(vectors, v)
+			return nil
+		})
+		if err != nil || !reflect.DeepEqual(occurrences, tc.occurrences) || !reflect.DeepEqual(vectors, tc.vectors) {
+			t.Fatalf("walk %q: %#v vectors=%v err=%v", tc.name, occurrences, vectors, err)
+		}
 	}
+}
+
+func TestAdvanceBasePreservesViews(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	c, err := Create(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := semantic.Contract{Embedder: semantic.EmbedderOptions{Protocol: "test", Dimensions: 2}, CharsPerToken: 4}
+	id := contract.ID()
+	prepare, sent := catalogPrepare(t, ctx, &c, id)
+	fragment := catalogFragment
 	baseResult := prepare([]semantic.Fragment{
 		fragment("gone", "G", 3), fragment("keep", "K", 5), fragment("main", "A", 7), fragment("stale", "S", 9),
 	})
@@ -304,10 +344,10 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 	if err := c.SaveDelta(ctx, "second", Delta{View: second, Changes: []Change{{Path: "stale", Deleted: true}}}, semantic.Result{}); err != nil {
 		t.Fatal(err)
 	}
-	sent = nil
+	*sent = nil
 	newResult := prepare([]semantic.Fragment{fragment("main", "B", 11), fragment("new", "K", 13)})
-	if len(sent) != 0 || newResult.Found != 2 || len(newResult.NewVectors) != 0 {
-		t.Fatalf("advance calculations: sent=%v found=%d vectors=%d", sent, newResult.Found, len(newResult.NewVectors))
+	if len(*sent) != 0 || newResult.Found != 2 || len(newResult.NewVectors) != 0 {
+		t.Fatalf("advance calculations: sent=%v found=%d vectors=%d", *sent, newResult.Found, len(newResult.NewVectors))
 	}
 	base.Version, base.PolicyDigest, base.ContentDigest = "base-new", "new-p", "new-c"
 	if err := c.AdvanceBase(ctx, base, []Change{
@@ -325,13 +365,7 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 	}
 	defer c.Close()
 	base.FamilyID, first.FamilyID, second.FamilyID = id, id, id
-	cases := []struct {
-		name        string
-		view        View
-		files       []File
-		occurrences []semantic.Occurrence
-		vectors     [][]float32
-	}{
+	cases := []viewCase{
 		{"", base, []File{{"keep", "K"}, {"main", "B"}, {"new", "K"}},
 			[]semantic.Occurrence{baseResult.Occurrences[1], newResult.Occurrences[0], newResult.Occurrences[1]},
 			[][]float32{{75, -75}, {66, -66}, {75, -75}}},
@@ -342,26 +376,7 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 			[]semantic.Occurrence{baseResult.Occurrences[0], baseResult.Occurrences[1], baseResult.Occurrences[2]},
 			[][]float32{{71, -71}, {75, -75}, {65, -65}}},
 	}
-	for _, tc := range cases {
-		got, err := c.View(ctx, contract, tc.name)
-		if err != nil || !reflect.DeepEqual(got, tc.view) {
-			t.Fatalf("view %q: %#v err=%v", tc.name, got, err)
-		}
-		files, err := c.Files(ctx, id, tc.name)
-		if err != nil || !reflect.DeepEqual(files, tc.files) {
-			t.Fatalf("files %q: %#v err=%v", tc.name, files, err)
-		}
-		var occurrences []semantic.Occurrence
-		var vectors [][]float32
-		err = c.Walk(ctx, id, tc.name, func(o semantic.Occurrence, v []float32) error {
-			occurrences = append(occurrences, o)
-			vectors = append(vectors, v)
-			return nil
-		})
-		if err != nil || !reflect.DeepEqual(occurrences, tc.occurrences) || !reflect.DeepEqual(vectors, tc.vectors) {
-			t.Fatalf("walk %q: %#v vectors=%v err=%v", tc.name, occurrences, vectors, err)
-		}
-	}
+	checkCatalogViews(t, ctx, c, contract, cases)
 	var redundant, vectorCount int
 	if err := c.db.QueryRowContext(ctx, `SELECT
   (SELECT count(*) FROM files WHERE family = ? AND view = 'first' AND path IN ('main', 'gone')) +
@@ -380,5 +395,90 @@ func TestAdvanceBasePreservesViews(t *testing.T) {
 		if ok != (i != 3) {
 			t.Fatalf("physical vector %d: present=%v", i, ok)
 		}
+	}
+}
+
+func TestAdvanceDeltaPreservesOtherPaths(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	c, err := Create(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := semantic.Contract{Embedder: semantic.EmbedderOptions{Protocol: "test", Dimensions: 2}, CharsPerToken: 4}
+	id := contract.ID()
+	prepare, sent := catalogPrepare(t, ctx, &c, id)
+	baseResult := prepare([]semantic.Fragment{catalogFragment("a", "A", 1), catalogFragment("b", "B", 3), catalogFragment("c", "C", 5)})
+	base := View{Contract: contract, Version: "base", PolicyDigest: "base-p", ContentDigest: "base-c"}
+	baseFiles := []File{{"a", "A"}, {"b", "B"}, {"c", "C"}, {"f", "F"}}
+	if err := c.SaveBase(ctx, Base{View: base, Files: baseFiles}, baseResult); err != nil {
+		t.Fatal(err)
+	}
+	firstResult := prepare([]semantic.Fragment{catalogFragment("a", "X", 10), catalogFragment("b", "Y", 12), catalogFragment("d", "D", 14)})
+	first := View{Contract: contract, Version: "first", PolicyDigest: "first-p", ContentDigest: "first-c"}
+	if err := c.SaveDelta(ctx, "first", Delta{View: first, Changes: []Change{
+		{Path: "a", Digest: "X"}, {Path: "b", Digest: "Y"}, {Path: "d", Digest: "D"},
+	}}, firstResult); err != nil {
+		t.Fatal(err)
+	}
+	second := View{Contract: contract, Version: "second", PolicyDigest: "second-p", ContentDigest: "second-c"}
+	if err := c.SaveDelta(ctx, "second", Delta{View: second}, semantic.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	*sent = nil
+	result := prepare([]semantic.Fragment{catalogFragment("a", "A", 100), catalogFragment("e", "D", 20), catalogFragment("e", "N", 22)})
+	if !reflect.DeepEqual(*sent, []string{"N"}) || result.Found != 2 || len(result.NewVectors) != 1 {
+		t.Fatalf("advance calculations: sent=%v found=%d vectors=%d", *sent, result.Found, len(result.NewVectors))
+	}
+	first.Version, first.PolicyDigest, first.ContentDigest = "first-new", "new-p", "new-c"
+	changes := []Change{
+		{Path: "a", Digest: "A"}, {Path: "c", Deleted: true}, {Path: "d", Deleted: true},
+		{Path: "e", Digest: "DN"}, {Path: "f", Digest: "empty"}, {Path: "absent", Deleted: true},
+	}
+	if err := c.AdvanceDelta(ctx, "", first, changes, result); err == nil {
+		t.Fatal("updated base using empty delta name")
+	}
+	if err := c.AdvanceDelta(ctx, "unknown", first, changes, result); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("updated unknown view: %v", err)
+	}
+	if err := c.AdvanceDelta(ctx, "first", first, changes, result); err != nil {
+		t.Fatal(err)
+	}
+	broken := first
+	broken.Version = "not-published"
+	if err := c.AdvanceDelta(ctx, "first", broken, []Change{{Path: "b", Digest: "broken"}},
+		semantic.Result{Occurrences: []semantic.Occurrence{{Path: "b"}}}); err == nil {
+		t.Fatal("published an occurrence without a vector")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	base.FamilyID, first.FamilyID, second.FamilyID = id, id, id
+	baseVectors := [][]float32{{65, -65}, {66, -66}, {67, -67}}
+	checkCatalogViews(t, ctx, c, contract, []viewCase{
+		{"", base, baseFiles, baseResult.Occurrences, baseVectors},
+		{"second", second, baseFiles, baseResult.Occurrences, baseVectors},
+		{"first", first, []File{{"a", "A"}, {"b", "Y"}, {"e", "DN"}, {"f", "empty"}},
+			[]semantic.Occurrence{baseResult.Occurrences[0], firstResult.Occurrences[1], result.Occurrences[1], result.Occurrences[2]},
+			[][]float32{{65, -65}, {89, -89}, {68, -68}, {78, -78}}},
+	})
+	var redundant, count int
+	if err := c.db.QueryRowContext(ctx, `SELECT
+  (SELECT count(*) FROM files WHERE family = ? AND view = 'first' AND path IN ('a', 'd', 'absent')),
+  (SELECT count(*) FROM vectors WHERE family = ?)`, id, id).Scan(&redundant, &count); err != nil {
+		t.Fatal(err)
+	}
+	keys := []semantic.Key{firstResult.Occurrences[0].Key, firstResult.Occurrences[2].Key}
+	found, err := c.Find(ctx, id, keys)
+	if err != nil || redundant != 0 || count != 6 || len(found) != 1 {
+		t.Fatalf("physical rows: redundant=%d vectors=%d found=%v err=%v", redundant, count, found, err)
+	}
+	if _, ok := found[keys[1]]; !ok || result.Occurrences[1].Key != keys[1] {
+		t.Fatal("D vector was not reused")
 	}
 }
