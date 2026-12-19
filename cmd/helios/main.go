@@ -17,9 +17,12 @@ import (
 )
 
 const usage = `Usage:
+  helios config-path --repo DIR
   helios index --repo DIR --cbm PATH [--revision REV]
   helios research --repo DIR
   helios mcp --repo DIR
+
+config-path prints the location of this project's optional JSON settings.
 
 Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
 MCP serves research_code over stdio. Neither search command builds an index.
@@ -41,7 +44,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "index" && command != "research" && command != "mcp" {
+	if command != "config-path" && command != "index" && command != "research" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -68,11 +71,18 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if command == "index" && *cbm == "" {
 		return errors.New("--cbm is required")
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return fmt.Errorf("cache directory: %w", err)
+	if command == "config-path" {
+		path, err := index.ConfigPath(ctx, *repo)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, path)
+		return err
 	}
-	store := index.Store{Repo: *repo, SourceRoot: ".", Dir: filepath.Join(cache, "helios")}
+	store, err := index.Open(ctx, *repo)
+	if err != nil {
+		return err
+	}
 	if command == "index" {
 		path, err := filepath.Abs(*cbm)
 		if err != nil {
@@ -94,6 +104,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	var query research.Query
 	decoder := json.NewDecoder(in)
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&query); err != nil {
 		return fmt.Errorf("read query: %w", err)
 	}

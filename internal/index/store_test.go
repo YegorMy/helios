@@ -16,9 +16,11 @@ func TestStoreLinkedWorktrees(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	first := filepath.Join(base, "first")
 	second := filepath.Join(base, "second")
-	data := filepath.Join(base, "data")
 	if err := os.Mkdir(first, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -78,17 +80,36 @@ esac
 	cwd1 := t.TempDir()
 	cwd2 := t.TempDir()
 	t.Chdir(cwd1)
-	builder := Store{Repo: first, SourceRoot: "web/.", Dir: data}
+	config, err := ConfigPath(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherConfig, err := ConfigPath(ctx, second)
+	if err != nil || otherConfig != config {
+		t.Fatalf("config path=%q want=%q err=%v", otherConfig, config, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"source_root":"web/."}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	builder, err := Open(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sha, err := builder.Build(ctx, "", cbm)
 	if err != nil || sha != selected {
 		t.Fatalf("Build: sha=%q err=%v", sha, err)
 	}
-	rootPath, err := (Store{Repo: first, SourceRoot: ".", Dir: data}).path(ctx, selected)
-	if err != nil {
+	if err := os.WriteFile(config, []byte(`{"source_root":"web"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(cwd2)
-	reader := Store{Repo: second, SourceRoot: "web", Dir: data}
+	reader, err := Open(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sha, got, err := reader.Read(ctx, selected)
 	want := &graph.Graph{
 		Nodes: []graph.Node{
@@ -104,12 +125,79 @@ esac
 	if err != nil || sha != head || got != nil {
 		t.Fatalf("Read HEAD: sha=%q graph=%+v err=%v", sha, got, err)
 	}
-	otherRootPath, err := (Store{Repo: second, SourceRoot: ".", Dir: data}).path(ctx, selected)
-	if err != nil || otherRootPath != rootPath {
-		t.Fatalf("root path=%q want=%q err=%v", otherRootPath, rootPath, err)
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	sha, got, err = (Store{Repo: second, SourceRoot: ".", Dir: data}).Read(ctx, selected)
+	sha, got, err = reader.Read(ctx, selected)
+	if err != nil || sha != selected || !reflect.DeepEqual(got, want) {
+		t.Fatalf("open project settings changed: sha=%q graph=%+v err=%v", sha, got, err)
+	}
+	otherRoot, err := Open(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, got, err = otherRoot.Read(ctx, selected)
 	if err != nil || sha != selected || got != nil {
 		t.Fatalf("Read different root: sha=%q graph=%+v err=%v", sha, got, err)
+	}
+}
+
+func TestProjectSettingsErrors(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	ctx := context.Background()
+	path, err := ConfigPath(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, repo)
+	if err != nil || store.SourceRoot != "." {
+		t.Fatalf("missing settings: %+v, %v", store, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"source_root":""}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, repo); err == nil {
+		t.Fatal("empty source root accepted")
+	}
+	for _, settings := range []string{`{"sourceroot":"web"}`, `{} {}`, `{} true`} {
+		if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, repo); err == nil {
+			t.Fatalf("invalid settings accepted: %s", settings)
+		}
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigPath(ctx, repo); err != nil {
+		t.Fatalf("config path with invalid JSON: %v", err)
+	}
+	if _, err := Open(ctx, repo); err == nil {
+		t.Fatal("invalid settings accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, repo); err == nil {
+		t.Fatal("unreadable settings accepted")
 	}
 }

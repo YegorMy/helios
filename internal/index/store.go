@@ -1,11 +1,13 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,85 @@ import (
 
 type Store struct {
 	Repo, SourceRoot, Dir string
+	common                string
+}
+
+func ConfigPath(ctx context.Context, repo string) (string, error) {
+	common, err := commonDir(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	return configPath(common)
+}
+
+func configPath(common string) (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("config directory: %w", err)
+	}
+	id := sha256.Sum256([]byte(common))
+	return filepath.Join(dir, "helios", "projects", hex.EncodeToString(id[:])+".json"), nil
+}
+
+func Open(ctx context.Context, repo string) (Store, error) {
+	common, err := commonDir(ctx, repo)
+	if err != nil {
+		return Store{}, err
+	}
+	path, err := configPath(common)
+	if err != nil {
+		return Store{}, err
+	}
+	var config struct {
+		SourceRoot *string `json:"source_root"`
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return Store{}, fmt.Errorf("read project settings: %w", err)
+	}
+	if err == nil {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&config); err != nil {
+			return Store{}, fmt.Errorf("parse project settings: %w", err)
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			if err == nil {
+				err = fmt.Errorf("multiple JSON values")
+			}
+			return Store{}, fmt.Errorf("parse project settings: %w", err)
+		}
+	}
+	root := "."
+	if config.SourceRoot != nil {
+		root = *config.SourceRoot
+	}
+	root, err = source.SelectRoot(root)
+	if err != nil {
+		return Store{}, err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return Store{}, fmt.Errorf("cache directory: %w", err)
+	}
+	return Store{Repo: repo, SourceRoot: root, Dir: filepath.Join(cache, "helios"), common: common}, nil
+}
+
+func commonDir(ctx context.Context, repo string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git common directory: %w", err)
+	}
+	common, prefix, _ := strings.Cut(string(out), "\n")
+	if strings.TrimSuffix(prefix, "\n") != "" {
+		return "", fmt.Errorf("--repo must be the checkout root")
+	}
+	common, err = filepath.EvalSymlinks(common)
+	if err != nil {
+		return "", err
+	}
+	return common, nil
 }
 
 func (s Store) Build(ctx context.Context, revision, cbm string) (string, error) {
@@ -33,10 +114,7 @@ func (s Store) Build(ctx context.Context, revision, cbm string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	path, err := s.path(ctx, sha)
-	if err != nil {
-		return "", err
-	}
+	path := s.path(sha)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
@@ -55,10 +133,7 @@ func (s Store) Read(ctx context.Context, revision string) (string, *graph.Graph,
 	if err != nil {
 		return "", nil, err
 	}
-	path, err := s.path(ctx, sha)
-	if err != nil {
-		return "", nil, err
-	}
+	path := s.path(sha)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return sha, nil, nil
@@ -73,18 +148,8 @@ func (s Store) Read(ctx context.Context, revision string) (string, *graph.Graph,
 	return sha, &g, nil
 }
 
-func (s Store) path(ctx context.Context, sha string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", s.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git common directory: %w", err)
-	}
-	common := strings.TrimSpace(string(out))
-	common, err = filepath.EvalSymlinks(common)
-	if err != nil {
-		return "", err
-	}
-	root := filepath.ToSlash(filepath.Clean(s.SourceRoot))
-	key := sha256.Sum256([]byte(common + "\x00" + root + "\x00" + sha))
-	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json"), nil
+func (s Store) path(sha string) string {
+	root := filepath.ToSlash(s.SourceRoot)
+	key := sha256.Sum256([]byte(s.common + "\x00" + root + "\x00" + sha))
+	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json")
 }

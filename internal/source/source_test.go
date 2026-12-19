@@ -99,7 +99,7 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, sourceRoot := range []string{".private", "web/node_modules/pkg", "missing", "web/app.go", "web/link"} {
+	for _, sourceRoot := range []string{"missing", "web/app.go", "web/link"} {
 		called := false
 		err := WithCommit(context.Background(), repo, selected, sourceRoot, func(string, string, string) error {
 			called = true
@@ -107,6 +107,20 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		})
 		if err == nil || called {
 			t.Fatalf("sourceRoot=%q err=%v callback=%v", sourceRoot, err, called)
+		}
+	}
+}
+
+func TestSelectRoot(t *testing.T) {
+	for input, want := range map[string]string{".": ".", "web": "web", "web/.": "web"} {
+		got, err := SelectRoot(input)
+		if err != nil || got != want {
+			t.Errorf("SelectRoot(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"", "..", "../web", "/web", ".private", "web/node_modules/pkg"} {
+		if got, err := SelectRoot(input); err == nil {
+			t.Errorf("SelectRoot(%q) = %q, want error", input, got)
 		}
 	}
 }
