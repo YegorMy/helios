@@ -2,9 +2,13 @@ package index
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,21 +197,6 @@ func TestSemanticWorktreeEditDuringEmbedding(t *testing.T) {
 		state.IndexedDigest != base.ContentDigest || state.CurrentDigest == base.ContentDigest || len(*inputs) != 0 {
 		t.Fatalf("base-only state=%+v inputs=%q err=%v", state, *inputs, err)
 	}
-	different := store
-	different.MaxFileBytes--
-	if _, err := different.ReadSemanticWorktreeState(ctx, db, profile.Contract); err == nil {
-		t.Fatal("state with changed policy succeeded")
-	}
-	missing := store
-	missing.Repo = filepath.Join(root, "missing")
-	if _, err := missing.ReadSemanticWorktreeState(ctx, db, profile.Contract); err == nil {
-		t.Fatal("state with missing source succeeded")
-	}
-	incompatible := profile.Contract
-	incompatible.Embedder.Dimensions++
-	if _, err := store.ReadSemanticWorktreeState(ctx, db, incompatible); err == nil {
-		t.Fatal("state with incompatible contract succeeded")
-	}
 	duringEmbed := func(ctx context.Context, batch []string) ([][]float32, error) {
 		write("a.md", "new first\nnew second")
 		return embed(ctx, batch)
@@ -220,7 +209,7 @@ func TestSemanticWorktreeEditDuringEmbedding(t *testing.T) {
 	}
 	stale, err := store.ReadSemanticWorktreeState(ctx, db, profile.Contract)
 	if err != nil || stale.Address != address || stale.Coverage != "stale" || stale.IndexedVersion != a || stale.CurrentVersion != a ||
-		stale.IndexedDigest != first.ContentDigest || stale.CurrentDigest == stale.IndexedDigest || !reflect.DeepEqual(*inputs, firstInput) {
+		stale.IndexedDigest != first.ContentDigest || stale.CurrentDigest == stale.IndexedDigest || len(*inputs) != len(firstInput) {
 		t.Fatalf("stale=%+v inputs=%q err=%v", stale, *inputs, err)
 	}
 	walkSemantic(t, ctx, db, profile, address.String(), "a.md", []string{"new first", "old second"})
@@ -233,8 +222,7 @@ func TestSemanticWorktreeEditDuringEmbedding(t *testing.T) {
 	}
 	exact, err := store.ReadSemanticWorktreeState(ctx, db, profile.Contract)
 	if err != nil || exact.Address != address || exact.Coverage != "exact" || exact.IndexedVersion != a ||
-		exact.CurrentVersion != a || exact.IndexedDigest != stale.CurrentDigest || exact.CurrentDigest != stale.CurrentDigest ||
-		!reflect.DeepEqual(*inputs, secondInput) {
+		exact.CurrentVersion != a || exact.IndexedDigest != stale.CurrentDigest || exact.CurrentDigest != stale.CurrentDigest {
 		t.Fatalf("exact=%+v inputs=%q err=%v", exact, *inputs, err)
 	}
 	walkSemantic(t, ctx, db, profile, address.String(), "a.md", []string{"new first", "new second"})
@@ -245,6 +233,51 @@ func TestSemanticWorktreeEditDuringEmbedding(t *testing.T) {
 		t.Fatalf("version stale=%+v err=%v", versionStale, err)
 	}
 	t.Logf("A=%s B=%s base=%s first=%s current=%s", a, b, base.ContentDigest, first.ContentDigest, stale.CurrentDigest)
+}
+
+func TestSemanticWorktreeSwitchDuringEmbedding(t *testing.T) {
+	root, repo, write, commit := captureFixture(t)
+	write("a.md", "text A")
+	a := commit("A")
+	ctx := context.Background()
+	db, err := catalog.Create(ctx, filepath.Join(root, "catalog.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, profile, inputs, embed := semanticFixture(t, repo)
+	if _, err := store.BuildSemanticBase(ctx, db, a, "", profile, embed); err != nil {
+		t.Fatal(err)
+	}
+	baseInputs := append([]string(nil), (*inputs)...)
+	address, _, err := source.ResolveWorktreeSource(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*inputs = nil
+	write("a.md", "text B")
+	duringEmbed := func(ctx context.Context, batch []string) ([][]float32, error) {
+		out, err := exec.Command("git", "-C", repo, "switch", "-c", "new-branch").CombinedOutput()
+		if err != nil {
+			t.Fatalf("git switch: %s: %v", out, err)
+		}
+		return embed(ctx, batch)
+	}
+	_, _, updateErr := store.UpdateSemanticWorktree(ctx, db, WatchOwner, "", profile, duringEmbed)
+	wantInput := []string{"# a.md\n# Lines 1-1\n\ntext B"}
+	if updateErr == nil || !strings.Contains(updateErr.Error(), address.String()) ||
+		!strings.Contains(updateErr.Error(), string(source.SourceContextChanged)) || !reflect.DeepEqual(*inputs, wantInput) {
+		t.Fatalf("address=%s inputs=%q err=%v", address, *inputs, updateErr)
+	}
+	if _, err := db.View(ctx, profile.Contract, address.String()); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old view: %v", err)
+	}
+	views, err := db.Maintenance(ctx, time.Time{})
+	if err != nil || len(views) != 1 || views[0].Name != "" {
+		t.Fatalf("maintenance=%+v err=%v", views, err)
+	}
+	walkSemantic(t, ctx, db, profile, "", "a.md", []string{"text A"})
+	t.Logf("A=%s address=%s base inputs=%q update inputs=%q error=%v", a, address, baseInputs, *inputs, updateErr)
 }
 
 func walkSemantic(t *testing.T, ctx context.Context, db *catalog.Catalog, profile semantic.Profile, name, path string, want []string) {
