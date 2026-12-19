@@ -2,6 +2,8 @@ package index
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/YegorMy/helios/internal/catalog"
@@ -48,6 +50,9 @@ func (s Store) UpdateBase(ctx context.Context, cbm string, options *BaseSemantic
 	}
 	view, err := options.Catalog.View(ctx, options.Profile.Contract, "")
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = fmt.Errorf("semantic base is not prepared for this profile: %w", err)
+		}
 		result.Semantic.Err = err
 		return result, nil
 	}

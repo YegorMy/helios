@@ -12,6 +12,21 @@ import (
 	"github.com/YegorMy/helios/internal/semantic"
 )
 
+func (s Store) localProfile() (semantic.Profile, EmbedFunc, error) {
+	profile, err := s.SemanticProfile()
+	if err != nil {
+		return semantic.Profile{}, nil, err
+	}
+	if profile == nil {
+		return semantic.Profile{}, nil, fmt.Errorf("semantic profile is required")
+	}
+	local, err := semantic.NewLocalTerms(profile.Contract.Embedder)
+	if err != nil {
+		return semantic.Profile{}, nil, fmt.Errorf("only provider: local is supported: %w", err)
+	}
+	return *profile, local.Embed, nil
+}
+
 func (s Store) Prepare(ctx context.Context, module string) (SemanticBuild, error) {
 	sha, err := s.ResolveBase(ctx)
 	if err != nil {
@@ -20,14 +35,7 @@ func (s Store) Prepare(ctx context.Context, module string) (SemanticBuild, error
 	if sha == "" {
 		return SemanticBuild{}, fmt.Errorf("base_ref is required")
 	}
-	profile, err := s.SemanticProfile()
-	if err != nil {
-		return SemanticBuild{}, err
-	}
-	if profile == nil {
-		return SemanticBuild{}, fmt.Errorf("semantic profile is required")
-	}
-	local, err := semantic.NewLocalTerms(profile.Contract.Embedder)
+	profile, embed, err := s.localProfile()
 	if err != nil {
 		return SemanticBuild{}, err
 	}
@@ -52,12 +60,12 @@ func (s Store) Prepare(ctx context.Context, module string) (SemanticBuild, error
 		return SemanticBuild{}, err
 	}
 	defer c.Close()
-	options := BaseSemanticOptions{Catalog: c, Profile: *profile, Module: module, Embed: local.Embed}
+	options := BaseSemanticOptions{Catalog: c, Profile: profile, Module: module, Embed: embed}
 	view, err := c.View(ctx, profile.Contract, "")
 	if errors.Is(err, sql.ErrNoRows) {
 		base := s
 		base.Repo = s.common
-		return base.BuildSemanticBase(ctx, c, sha, module, *profile, local.Embed)
+		return base.BuildSemanticBase(ctx, c, sha, module, profile, embed)
 	}
 	if err != nil {
 		return SemanticBuild{}, err

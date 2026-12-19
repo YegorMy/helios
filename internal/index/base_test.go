@@ -67,8 +67,8 @@ func TestBaseGraphFromConfiguredRef(t *testing.T) {
 	if sha, err := unconfigured.ResolveBase(ctx); err != nil || sha != "" {
 		t.Fatalf("unconfigured base: %q, %v", sha, err)
 	}
-	if built, err := unconfigured.BuildBase(ctx, "", ""); err == nil || built {
-		t.Fatalf("empty SHA: built=%v err=%v", built, err)
+	if result, err := unconfigured.UpdateBase(ctx, "", nil); err != nil || result.Target != "" || result.Graph.Updated {
+		t.Fatalf("unconfigured update: result=%+v err=%v", result, err)
 	}
 	write(config, `{"source_root":"web","exclude":["web/excluded.go"],"base_ref":"refs/heads/base"}`)
 	store, err := Open(ctx, second)
@@ -100,8 +100,8 @@ esac
 	if err != nil || shaA+"\n" != run(first, "rev-parse", "HEAD") {
 		t.Fatalf("resolve A: %q, %v", shaA, err)
 	}
-	if built, err := store.BuildBase(ctx, shaA, cbm); err != nil || !built {
-		t.Fatalf("build A: %v, %v", built, err)
+	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaA || result.Graph.Err != nil || !result.Graph.Updated {
+		t.Fatalf("build A: %+v, %v", result, err)
 	}
 	write(filepath.Join(first, "web", "app.go"), "package baseC\n")
 	run(first, "add", ".")
@@ -116,8 +116,8 @@ esac
 	if err := os.Rename(second, second+"-unavailable"); err != nil {
 		t.Fatal(err)
 	}
-	if built, err := store.BuildBase(ctx, shaC, cbm); err != nil || !built {
-		t.Fatalf("build C without checkout: %v, %v", built, err)
+	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaC || result.Graph.Err != nil || !result.Graph.Updated {
+		t.Fatalf("build C without checkout: %+v, %v", result, err)
 	}
 	data, err := os.ReadFile(log)
 	if err != nil || string(data) != "package baseA\npackage baseC\n" {
@@ -125,8 +125,8 @@ esac
 	}
 	// A cached graph need not be read or parsed to avoid rebuilding.
 	write(store.path(shaC), "not JSON")
-	if built, err := store.BuildBase(ctx, shaC, cbm); err != nil || built {
-		t.Fatalf("repeat C: %v, %v", built, err)
+	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaC || result.Graph.Err != nil || result.Graph.Updated {
+		t.Fatalf("repeat C: %+v, %v", result, err)
 	}
 	data, err = os.ReadFile(log)
 	if err != nil || string(data) != "package baseA\npackage baseC\n" {
@@ -134,8 +134,8 @@ esac
 	}
 	blocked := store
 	blocked.Dir = log
-	if built, err := blocked.BuildBase(ctx, shaC, cbm); err == nil || built {
-		t.Fatalf("stat error hidden: %v, %v", built, err)
+	if result, err := blocked.UpdateBase(ctx, cbm, nil); err != nil || result.Graph.Err == nil || result.Graph.Updated {
+		t.Fatalf("stat error hidden: %+v, %v", result, err)
 	}
 	write(config, `{"base_ref":"refs/heads/missing"}`)
 	missing, err := Open(ctx, first)
