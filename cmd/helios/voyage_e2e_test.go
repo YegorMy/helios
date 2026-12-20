@@ -161,10 +161,10 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	t.Cleanup(func() { session.Close() })
 	startGraph := len(snapshot())
 	var graphOut bytes.Buffer
-	if err := run(ctx, []string{"graph", "--repo", repo}, strings.NewReader(`{"symbols":["Price"]}`), &graphOut); err != nil {
+	if err := run(ctx, []string{"graph", "--repo", repo}, strings.NewReader(`{"symbol":"Price"}`), &graphOut); err != nil {
 		t.Fatal(err)
 	}
-	graphResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "graph_search", Arguments: research.GraphQuery{Symbols: []string{"Price"}}})
+	graphResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "graph_search", Arguments: research.GraphQuery{Symbol: "Price"}})
 	if err != nil || graphResult.IsError || len(snapshot()) != startGraph {
 		t.Fatalf("graph made provider requests: result=%+v err=%v requests=%+v", graphResult, err, snapshot()[startGraph:])
 	}

@@ -53,11 +53,11 @@ func Vector(ctx context.Context, q VectorQuery, store index.Store) (VectorResult
 }
 
 func Graph(ctx context.Context, q GraphQuery, store index.Store) (GraphResult, error) {
-	if q.Before != "" && (len(q.Paths) > 0 || len(q.Symbols) > 0 || q.Relation != "" || q.Direction != "") {
-		return GraphResult{}, fmt.Errorf("before cannot be combined with paths, symbols, relation or direction")
+	if q.Before != "" && (q.Path != "" || q.Symbol != "" || q.Relation != "" || q.Direction != "") {
+		return GraphResult{}, fmt.Errorf("before cannot be combined with path, symbol, relation or direction")
 	}
-	if q.Before == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
-		return GraphResult{}, fmt.Errorf("path or symbol is required")
+	if q.Before == "" && q.Path == "" && q.Symbol == "" {
+		return GraphResult{}, fmt.Errorf("provide path or symbol for navigation, or before for comparison")
 	}
 	if (q.Relation == "") != (q.Direction == "") {
 		return GraphResult{}, fmt.Errorf("relation and direction must be provided together")
@@ -172,7 +172,7 @@ func excludeShownAddresses(groups map[End]*candidate, shown source.ShownLines) {
 func graphCandidates(q GraphQuery, sha string, g *graph.Graph) map[End]*candidate {
 	anchors := make(map[int]int)
 	for i, n := range g.Nodes {
-		if (len(q.Paths) == 0 || has(q.Paths, n.File)) && (len(q.Symbols) == 0 || has(q.Symbols, n.Name)) {
+		if (q.Path == "" || q.Path == n.File) && (q.Symbol == "" || q.Symbol == n.Name) {
 			anchors[i] = 1
 		}
 	}
@@ -241,15 +241,6 @@ func graphEdgeReason(g *graph.Graph, e graph.Edge) Reason {
 
 func address(n graph.Node) End {
 	return End{Path: n.File, Symbol: n.Name, Line: n.Line}
-}
-
-func has(values []string, value string) bool {
-	for _, v := range values {
-		if v == value {
-			return true
-		}
-	}
-	return false
 }
 
 type candidate struct {

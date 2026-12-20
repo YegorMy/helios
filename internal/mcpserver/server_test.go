@@ -42,7 +42,7 @@ func TestSearchTools(t *testing.T) {
 		output     []string
 	}{
 		"vector_search": {[]string{"question", "revision", "ref", "worktree", "shown"}, []string{"question"}, []string{"semantic", "usage", "hits"}},
-		"graph_search":  {[]string{"before", "before_shown", "revision", "ref", "worktree", "paths", "symbols", "relation", "direction", "shown"}, nil, []string{"before_graph", "graph", "hits"}},
+		"graph_search":  {[]string{"before", "before_shown", "revision", "ref", "worktree", "path", "symbol", "relation", "direction", "shown"}, nil, []string{"before_graph", "graph", "hits"}},
 	}
 	for _, tool := range list.Tools {
 		want, ok := schemas[tool.Name]
@@ -79,11 +79,16 @@ func TestSearchTools(t *testing.T) {
 		delete(schemas, tool.Name)
 	}
 	vq := research.VectorQuery{Question: "price calculation", Worktree: true}
-	gq := research.GraphQuery{Symbols: []string{"Price"}, Paths: []string{"price.go"}, Relation: "calls", Direction: "incoming", Revision: "abc"}
+	gq := research.GraphQuery{Symbol: "Price", Path: "price.go", Relation: "calls", Direction: "incoming", Revision: "abc"}
 	for _, tc := range []struct {
 		name  string
 		query any
-	}{{"vector_search", vq}, {"graph_search", gq}} {
+	}{
+		{"vector_search", vq},
+		{"graph_search", map[string]string{
+			"symbol": "Price", "path": "price.go", "relation": "calls", "direction": "incoming", "revision": "abc",
+		}},
+	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.query})
 		if err != nil || result.IsError {
 			t.Fatalf("%s: %+v %v", tc.name, result, err)
@@ -107,8 +112,9 @@ func TestSearchTools(t *testing.T) {
 		args map[string]any
 	}{
 		{"vector_search", map[string]any{}},
-		{"vector_search", map[string]any{"question": "price", "symbols": []string{"Price"}}},
-		{"graph_search", map[string]any{"symbols": []string{"Price"}, "question": "price"}},
+		{"vector_search", map[string]any{"question": "price", "symbol": "Price"}},
+		{"graph_search", map[string]any{"symbol": "Price", "question": "price"}},
+		{"graph_search", map[string]any{"symbols": []string{"Price"}, "paths": []string{"price.go"}}},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 		if err == nil && !result.IsError {

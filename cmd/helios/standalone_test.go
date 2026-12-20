@@ -130,7 +130,7 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 		}
 		return decoded
 	}
-	definition := call(research.GraphQuery{Symbols: []string{"Price"}})
+	definition := call(research.GraphQuery{Symbol: "Price"})
 	if definition.Graph.Status != "exact" || definition.Graph.Revision != sha {
 		t.Fatalf("definition coverage: %+v", definition)
 	}
@@ -143,7 +143,7 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 	if price.Symbol == "" {
 		t.Fatalf("Price definition missing: %+v", definition)
 	}
-	query := research.GraphQuery{Paths: []string{price.Path}, Symbols: []string{price.Symbol}, Relation: "calls", Direction: "incoming"}
+	query := research.GraphQuery{Path: price.Path, Symbol: price.Symbol, Relation: "calls", Direction: "incoming"}
 	neighbors := call(query)
 	want := research.GraphResult{
 		Graph: research.Coverage{Status: "exact", Revision: sha},

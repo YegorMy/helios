@@ -171,7 +171,7 @@ esac
 	if !reflect.DeepEqual(paths, []string{"doc7.md", "doc0.md", "doc1.md", "doc2.md", "doc3.md", "doc4.md"}) {
 		t.Fatalf("reranker order: %v", paths)
 	}
-	nav, err := Graph(ctx, GraphQuery{Symbols: []string{"Orchard"}}, store)
+	nav, err := Graph(ctx, GraphQuery{Symbol: "Orchard"}, store)
 	if err != nil || nav.Graph.Status != "exact" || len(nav.Hits) != 1 || nav.Hits[0].Symbol != "Orchard" || len(stages) != 3 {
 		t.Fatalf("navigation: %+v, %v, %v", nav, err, stages)
 	}

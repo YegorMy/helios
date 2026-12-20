@@ -16,8 +16,8 @@ type GraphQuery struct {
 	Revision    string            `json:"revision,omitempty"`
 	Ref         string            `json:"ref,omitempty"`
 	Worktree    bool              `json:"worktree,omitempty"`
-	Paths       []string          `json:"paths,omitempty"`
-	Symbols     []string          `json:"symbols,omitempty"`
+	Path        string            `json:"path,omitempty" jsonschema:"Repo-relative file containing the definition."`
+	Symbol      string            `json:"symbol,omitempty" jsonschema:"Exact declaration name without a package prefix (e.g. Price, not shop.Price)."`
 	Relation    string            `json:"relation,omitempty"`
 	Direction   string            `json:"direction,omitempty"`
 	Shown       source.ShownLines `json:"shown,omitempty"`
