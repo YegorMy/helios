@@ -139,6 +139,62 @@ func TestNavigationLocationsAndHierarchy(t *testing.T) {
 	}
 }
 
+func TestHierarchyPrepareEmptyExternalAndNoCalls(t *testing.T) {
+	for _, op := range []string{"incoming", "outgoing"} {
+		for _, tc := range []struct {
+			name, uri, status, message string
+			external                   int
+			calls                      bool
+		}{
+			{name: "empty", status: "error", message: "no hierarchy target at position; provide the function name position"},
+			{name: "external", uri: "file:///outside.go", status: "error", message: "hierarchy target is outside the snapshot", external: 1},
+			{name: "no calls", uri: "internal", status: "ok", calls: true},
+		} {
+			t.Run(op+"/"+tc.name, func(t *testing.T) {
+				docs := lspview.Documents{Root: t.TempDir(), SourceRoot: ".", Snapshot: source.Snapshot{Files: map[string][]byte{"a.go": []byte("a")}}}
+				uri := tc.uri
+				if uri == "internal" {
+					uri = string(docs.URI("a.go"))
+				}
+				methods := make(chan string, 3)
+				c := testClient(t, func(method string, _ json.RawMessage) any {
+					methods <- method
+					if method == "textDocument/prepareCallHierarchy" {
+						if uri == "" {
+							return []any{}
+						}
+						span := map[string]any{"start": map[string]int{"line": 0, "character": 0}, "end": map[string]int{"line": 0, "character": 1}}
+						return []any{map[string]any{"name": "a", "kind": 12, "uri": uri, "range": span, "selectionRange": span}}
+					}
+					return []any{}
+				})
+				r := Run(context.Background(), c, docs, []Request{{Op: op, Path: "a.go", Line: 1, Column: 1}})[0]
+				if r.Status != tc.status || r.Message != tc.message || r.External != tc.external || r.Total != 0 || r.Hits == nil || len(r.Hits) != 0 {
+					t.Fatalf("result: %+v", r)
+				}
+				if method := <-methods; method != "textDocument/prepareCallHierarchy" {
+					t.Fatalf("first method: %s", method)
+				}
+				if tc.calls {
+					select {
+					case method := <-methods:
+						if method != "callHierarchy/"+op+"Calls" {
+							t.Fatalf("call method: %s", method)
+						}
+					default:
+						t.Fatal("missing call hierarchy request")
+					}
+				}
+				select {
+				case method := <-methods:
+					t.Fatalf("unexpected method: %s", method)
+				default:
+				}
+			})
+		}
+	}
+}
+
 func TestRetryAndPagination(t *testing.T) {
 	n := 0
 	err := retry(context.Background(), func() error {

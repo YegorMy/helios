@@ -204,7 +204,10 @@ func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Requ
 		return finish(r, req, options)
 	}
 	if len(internal) == 0 {
-		return r
+		if r.External > 0 {
+			return fail("error", "hierarchy target is outside the snapshot")
+		}
+		return fail("error", "no hierarchy target at position; provide the function name position")
 	}
 	item := internal[0]
 	target := options[0].Address
