@@ -19,7 +19,7 @@ type searchTarget struct {
 	tree    *source.Worktree
 }
 
-func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, target searchTarget, groups map[End]*candidate, g *graph.Graph) (Coverage, error) {
+func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, target searchTarget, groups map[End]*candidate, g *graph.Graph, usage **Usage) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
@@ -39,9 +39,12 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	if q.Relation != "" || len(q.Paths) != 0 || len(q.Symbols) != 0 {
 		return unavailable("explicit_navigation")
 	}
-	embedder, err := semantic.NewLocalTerms(profile.Contract.Embedder)
-	if err != nil {
-		return unavailable(err.Error())
+	var client *semantic.VoyageClient
+	if profile.Contract.Embedder.Protocol == "voyage-embeddings-v1" || profile.Reranker != nil {
+		client, err = semantic.VoyageForProfile(*profile)
+		if err != nil {
+			return unavailable(err.Error())
+		}
 	}
 	dbPath, _, err := store.Storage()
 	if err != nil {
@@ -56,11 +59,33 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	}
 	defer db.Close()
 	var queryErr error
-	request := index.SemanticSearchRequest{Query: func(ctx context.Context) ([]float32, error) {
-		var vector []float32
-		vector, queryErr = embedder.Query(ctx, question)
-		return vector, queryErr
-	}, Limit: 6, Shown: q.Shown, Filter: embedder.MatchWords(question)}
+	request := index.SemanticSearchRequest{Limit: 6, Shown: q.Shown}
+	if profile.Reranker != nil {
+		request.Limit = profile.Reranker.CandidateLimit
+	}
+	if profile.Contract.Embedder.Protocol == "voyage-embeddings-v1" {
+		request.Query = func(ctx context.Context) ([]float32, error) {
+			*usage = &Usage{}
+			vectors, tokens, err := client.Embed(ctx, []string{q.Question}, "query")
+			(*usage).EmbeddingTokens += tokens
+			queryErr = err
+			if err != nil {
+				return nil, err
+			}
+			return vectors[0], nil
+		}
+	} else {
+		embedder, err := semantic.NewLocalTerms(profile.Contract.Embedder)
+		if err != nil {
+			return unavailable(err.Error())
+		}
+		request.Query = func(ctx context.Context) ([]float32, error) {
+			var vector []float32
+			vector, queryErr = embedder.Query(ctx, question)
+			return vector, queryErr
+		}
+		request.Filter = embedder.MatchWords(question)
+	}
 	var coverage Coverage
 	var matches []semantic.Match
 	if target.tree != nil {
@@ -71,9 +96,6 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		coverage.Status, coverage.Revision, matches, err = store.SearchSemanticRevision(ctx, db, profile.Contract, target.address, target.sha, request)
 	}
 	if queryErr != nil {
-		if errors.Is(queryErr, context.Canceled) || errors.Is(queryErr, context.DeadlineExceeded) {
-			return Coverage{}, err
-		}
 		return unavailable(err.Error())
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -81,6 +103,20 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	}
 	if err != nil {
 		return unavailable(fmt.Sprintf("read semantic index: %v", err))
+	}
+	if profile.Reranker != nil && len(matches) > 0 {
+		if *usage == nil {
+			*usage = &Usage{}
+		}
+		var tokens int
+		matches, tokens, err = client.Rerank(ctx, q.Question, matches)
+		(*usage).RerankTokens += tokens
+		if err != nil {
+			return unavailable(err.Error())
+		}
+		for i := range matches {
+			matches[i].Score = float64(len(matches) - i)
+		}
 	}
 	addSemanticMatches(groups, target.sha, matches, g)
 	if err := ctx.Err(); err != nil {

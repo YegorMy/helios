@@ -21,7 +21,13 @@ type Result struct {
 	BeforeGraph *Coverage `json:"before_graph,omitempty"`
 	Graph       Coverage  `json:"graph"`
 	Semantic    Coverage  `json:"semantic"`
+	Usage       *Usage    `json:"usage,omitempty"`
 	Hits        []Hit     `json:"hits"`
+}
+
+type Usage struct {
+	EmbeddingTokens int `json:"embedding_tokens"`
+	RerankTokens    int `json:"rerank_tokens"`
 }
 
 type Coverage struct {
