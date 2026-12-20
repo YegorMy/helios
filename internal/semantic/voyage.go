@@ -65,6 +65,9 @@ func (c *VoyageClient) post(ctx context.Context, stage, endpoint string, input, 
 		if ctx.Err() != nil {
 			return fmt.Errorf("voyage %s: %w", stage, ctx.Err())
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("voyage %s: %w", stage, context.DeadlineExceeded)
+		}
 		return fmt.Errorf("voyage %s: invalid response", stage)
 	}
 	return nil
@@ -120,24 +123,18 @@ func (c *VoyageClient) Rerank(ctx context.Context, question string, candidates [
 	}{c.rerankerModel, "You are searching a software codebase. Rank by how directly the code implements or defines what the user asks for; prefer definitions and primary implementations over tests, mocks, and incidental references. Query: " + question, documents, topK, false}
 	var response struct {
 		Data []struct {
-			Index          int     `json:"index"`
-			RelevanceScore float64 `json:"relevance_score"`
+			Index int `json:"index"`
 		} `json:"data"`
 		Usage voyageUsage `json:"usage"`
 	}
 	if err := c.post(ctx, "rerank", VoyageRerankEndpoint, request, &response); err != nil {
 		return nil, response.Usage.TotalTokens, err
 	}
-	if len(response.Data) != topK {
-		return nil, response.Usage.TotalTokens, fmt.Errorf("voyage rerank: invalid response data")
-	}
 	matches := make([]Match, 0, topK)
-	seen := make(map[int]bool, topK)
 	for _, item := range response.Data {
-		if item.Index < 0 || item.Index >= len(candidates) || seen[item.Index] {
+		if item.Index < 0 || item.Index >= len(candidates) {
 			return nil, response.Usage.TotalTokens, fmt.Errorf("voyage rerank: invalid response data")
 		}
-		seen[item.Index] = true
 		matches = append(matches, candidates[item.Index])
 	}
 	return matches, response.Usage.TotalTokens, nil

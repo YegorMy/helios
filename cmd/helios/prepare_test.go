@@ -299,7 +299,7 @@ func TestPrepareSemanticBase(t *testing.T) {
 		{"invalid profile", strings.Replace(settings, `"dimensions":16`, `"dimensions":0`, 1), "dimensions must be positive"},
 		{"missing storage", `{"semantic":{"embedder":{"provider":"local","dimensions":16}}}`, "storage_not_configured"},
 		{"missing catalog", strings.Replace(settings, filepath.Join(root, "data"), filepath.Join(root, "missing"), 1), "open semantic catalog"},
-		{"unsupported provider", `{"semantic":{"embedder":{"provider":"voyageai","dimensions":16,"model":"example","deployment_revision":"1","endpoint":"https://example.invalid"}}}`, "unsupported local protocol"},
+		{"invalid voyage profile", `{"semantic":{"embedder":{"provider":"voyageai","dimensions":16,"model":"example","deployment_revision":"1","endpoint":"https://api.voyageai.com/v1/embeddings"}}}`, "requires reranker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(config, []byte(tc.settings), 0600); err != nil {
