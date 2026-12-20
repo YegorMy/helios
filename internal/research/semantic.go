@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/YegorMy/helios/internal/catalog"
 	"github.com/YegorMy/helios/internal/graph"
@@ -29,9 +28,6 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	}
 	if q.Local {
 		return unavailable("local")
-	}
-	if strings.TrimSpace(q.Question) == "" {
-		return unavailable("no_question")
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil {
