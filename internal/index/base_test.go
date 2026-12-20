@@ -2,14 +2,13 @@ package index
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
-func TestBaseGraphFromConfiguredRef(t *testing.T) {
+func TestBaseFromConfiguredRef(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
@@ -67,7 +66,7 @@ func TestBaseGraphFromConfiguredRef(t *testing.T) {
 	if sha, err := unconfigured.ResolveBase(ctx); err != nil || sha != "" {
 		t.Fatalf("unconfigured base: %q, %v", sha, err)
 	}
-	if result, err := unconfigured.UpdateBase(ctx, "", nil); err != nil || result.Target != "" || result.Graph.Updated {
+	if result, err := unconfigured.UpdateBase(ctx, nil); err != nil || result.Target != "" {
 		t.Fatalf("unconfigured update: result=%+v err=%v", result, err)
 	}
 	write(config, `{"source_root":"web","exclude":["web/excluded.go"],"base_ref":"refs/heads/base"}`)
@@ -75,32 +74,11 @@ func TestBaseGraphFromConfiguredRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := filepath.Join(base, "indexed")
-	cbm := filepath.Join(base, "cbm")
-	script := fmt.Sprintf(`#!/bin/sh
-case "$3" in
-  index_repository)
-    test ! -e "$5/excluded.go" || exit 1
-    cat "$5/app.go" >> %q || exit 1
-    printf '%%s\n' '{"project":"fixture"}'
-    ;;
-  query_graph)
-    case "$*" in
-      *"MATCH (f:File)"*) printf '%%s\n' '{"rows":[["app.go"]],"has_more":false}' ;;
-      *) printf '%%s\n' '{"rows":[],"has_more":false}' ;;
-    esac
-    ;;
-  *) exit 1 ;;
-esac
-`, log)
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
 	shaA, err := store.ResolveBase(ctx)
 	if err != nil || shaA+"\n" != run(first, "rev-parse", "HEAD") {
 		t.Fatalf("resolve A: %q, %v", shaA, err)
 	}
-	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaA || result.Graph.Err != nil || !result.Graph.Updated {
+	if result, err := store.UpdateBase(ctx, nil); err != nil || result.Target != shaA {
 		t.Fatalf("build A: %+v, %v", result, err)
 	}
 	write(filepath.Join(first, "web", "app.go"), "package baseC\n")
@@ -116,26 +94,11 @@ esac
 	if err := os.Rename(second, second+"-unavailable"); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaC || result.Graph.Err != nil || !result.Graph.Updated {
+	if result, err := store.UpdateBase(ctx, nil); err != nil || result.Target != shaC {
 		t.Fatalf("build C without checkout: %+v, %v", result, err)
 	}
-	data, err := os.ReadFile(log)
-	if err != nil || string(data) != "package baseA\npackage baseC\n" {
-		t.Fatalf("CBM bytes: %q, %v", data, err)
-	}
-	// A cached graph need not be read or parsed to avoid rebuilding.
-	write(store.path(shaC), "not JSON")
-	if result, err := store.UpdateBase(ctx, cbm, nil); err != nil || result.Target != shaC || result.Graph.Err != nil || result.Graph.Updated {
+	if result, err := store.UpdateBase(ctx, nil); err != nil || result.Target != shaC {
 		t.Fatalf("repeat C: %+v, %v", result, err)
-	}
-	data, err = os.ReadFile(log)
-	if err != nil || string(data) != "package baseA\npackage baseC\n" {
-		t.Fatalf("CBM repeated: %q, %v", data, err)
-	}
-	blocked := store
-	blocked.Dir = log
-	if result, err := blocked.UpdateBase(ctx, cbm, nil); err != nil || result.Graph.Err == nil || result.Graph.Updated {
-		t.Fatalf("stat error hidden: %+v, %v", result, err)
 	}
 	write(config, `{"base_ref":"refs/heads/missing"}`)
 	missing, err := Open(ctx, first)

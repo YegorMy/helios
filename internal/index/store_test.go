@@ -6,11 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/source"
 )
 
@@ -58,26 +56,6 @@ func TestStoreLinkedWorktrees(t *testing.T) {
 		t.Fatal("worktrees have the same HEAD")
 	}
 
-	cbm := filepath.Join(base, "cbm")
-	script := `#!/bin/sh
-case "$3" in
-  index_repository)
-    test "$(cat "$5/app.go")" = "package web" || exit 1
-    printf '%s\n' '{"project":"fixture"}'
-    ;;
-  query_graph)
-    case "$*" in
-      *DEFINES*) printf '%s\n' '{"rows":[["app.go","Run","3","Function","8"]],"has_more":false}' ;;
-      *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["app.go"]],"has_more":false}' ;;
-      *) printf '%s\n' '{"rows":[],"has_more":false}' ;;
-    esac
-    ;;
-  *) exit 1 ;;
-esac
-`
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	cwd1 := t.TempDir()
 	cwd2 := t.TempDir()
@@ -104,7 +82,7 @@ esac
 	if path, days, err := unconfigured.Storage(); err != nil || path != "" || days != 0 {
 		t.Fatalf("missing storage: path=%q days=%d err=%v", path, days, err)
 	}
-	if err := os.WriteFile(config, []byte(fmt.Sprintf(`{"source_root":"web/.","exclude":["web/z","web/gen/.","web/z"],"max_file_bytes":262144,"storage":{"directory":%q}}`, dataDir)), 0600); err != nil {
+	if err := os.WriteFile(config, []byte(fmt.Sprintf(`{"source_root":"web/.","exclude":["web/z","web/gen/.","web/z"],"max_file_bytes":262144,"storage":{"directory":%q},"lsp":{"timeout_ms":"invalid"}}`, dataDir)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	builder, err := Open(ctx, first)
@@ -119,10 +97,6 @@ esac
 	if err != nil || path != wantPath || days != 7 {
 		t.Fatalf("default storage: path=%q days=%d err=%v", path, days, err)
 	}
-	sha, err := builder.Build(ctx, "", cbm)
-	if err != nil || sha != selected {
-		t.Fatalf("Build: sha=%q err=%v", sha, err)
-	}
 	if err := os.WriteFile(config, []byte(fmt.Sprintf(`{"source_root":"web","exclude":["web/gen","web/z"],"semantic":{"embedder":{"provider":"local","dimensions":64}},"storage":{"directory":%q,"cache_days":12}}`, dataDir)), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +104,16 @@ esac
 	reader, err := Open(ctx, second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if string(builder.LSP) != `{"timeout_ms":"invalid"}` {
+		t.Fatalf("raw LSP = %s", builder.LSP)
+	}
+	wantLSPDir := filepath.Join(builder.Dir, "lsp", strings.TrimSuffix(filepath.Base(config), ".json"))
+	if builder.LSPDir() != wantLSPDir || reader.LSPDir() != wantLSPDir {
+		t.Fatalf("linked LSP paths: %q %q want %q", builder.LSPDir(), reader.LSPDir(), wantLSPDir)
+	}
+	if _, err := os.Stat(wantLSPDir); !os.IsNotExist(err) {
+		t.Fatalf("LSP directory created or inaccessible: %v", err)
 	}
 	profile, err := reader.SemanticProfile()
 	if err != nil || profile == nil || profile.Contract.Embedder.Dimensions != 64 {
@@ -143,17 +127,6 @@ esac
 	}
 	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
 		t.Fatalf("storage directory created or inaccessible: %v", err)
-	}
-	got, err := reader.ReadGraph(selected)
-	want := &graph.Graph{
-		Nodes: []graph.Node{
-			{File: "web/app.go", Type: "file"},
-			{File: "web/app.go", Name: "Run", Type: "function", Line: 3, EndLine: 8},
-		},
-		Edges: []graph.Edge{{From: 0, To: 1, Kind: "contains"}},
-	}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read selected: graph=%+v err=%v", got, err)
 	}
 	if err := os.WriteFile(config, []byte(fmt.Sprintf(`{"source_root":"web","exclude":["web/gen","web/z"],"semantic":{"embedder":{"provider":"local","dimensions":0}},"storage":{"directory":%q}}`, dataDir)), 0600); err != nil {
 		t.Fatal(err)
@@ -170,10 +143,6 @@ esac
 	}
 	if _, err := reader.SemanticProfile(); err != nil {
 		t.Fatalf("profile was reread: %v", err)
-	}
-	got, err = invalid.ReadGraph(selected)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read with invalid profile: graph=%+v err=%v", got, err)
 	}
 	for _, storage := range []string{
 		`{"directory":"relative"}`,
@@ -192,52 +161,19 @@ esac
 			t.Fatalf("invalid storage accepted: %s", storage)
 		}
 	}
-	broken, err := Open(ctx, second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err = broken.ReadGraph(selected)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Read with invalid storage: graph=%+v err=%v", got, err)
-	}
-	for _, settings := range []string{
-		`{"source_root":"web","exclude":["web/gen"]}`,
-		`{"source_root":"web","exclude":["web/gen","web/z"],"max_file_bytes":262143}`,
-	} {
-		if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
-			t.Fatal(err)
-		}
-		different, err := Open(ctx, second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := different.ReadGraph(selected)
-		if err != nil || got != nil {
-			t.Fatalf("different selection %s: graph=%+v err=%v", settings, got, err)
-		}
-	}
-	sha, err = source.ResolveCommit(ctx, reader.Repo, "")
+	sha, err := source.ResolveCommit(ctx, reader.Repo, "")
 	if err != nil || sha != head {
 		t.Fatalf("resolve HEAD: sha=%q err=%v", sha, err)
 	}
-	got, err = reader.ReadGraph(sha)
-	if err != nil || got != nil {
-		t.Fatalf("Read HEAD: graph=%+v err=%v", got, err)
-	}
 	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
-	}
-	got, err = reader.ReadGraph(selected)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("open project settings changed: graph=%+v err=%v", got, err)
 	}
 	otherRoot, err := Open(ctx, second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err = otherRoot.ReadGraph(selected)
-	if err != nil || got != nil {
-		t.Fatalf("Read different root: graph=%+v err=%v", got, err)
+	if reader.SourceRoot != "web" || otherRoot.SourceRoot != "." {
+		t.Fatalf("selection was reread: reader=%q reopened=%q", reader.SourceRoot, otherRoot.SourceRoot)
 	}
 }
 

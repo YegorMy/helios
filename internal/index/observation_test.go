@@ -38,7 +38,7 @@ func TestObservation(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
 	}
-	settings := fmt.Sprintf(`{"base_ref":"refs/heads/base","semantic":{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1},"storage":{"directory":%q}}`, filepath.Join(root, "data"))
+	settings := fmt.Sprintf(`{"base_ref":"refs/heads/base","semantic":{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1},"storage":{"directory":%q},"lsp":{"timeout_ms":"invalid"}}`, filepath.Join(root, "data"))
 	if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -60,34 +60,16 @@ func TestObservation(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cbm := filepath.Join(root, "cbm")
-	script := `#!/bin/sh
-case "$3" in
-  index_repository) printf '%s\n' '{"project":"fixture"}' ;;
-  query_graph)
-    case "$*" in
-      *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["a.md"]],"has_more":false}' ;;
-      *) printf '%s\n' '{"rows":[],"has_more":false}' ;;
-    esac ;;
-  *) exit 1 ;;
-esac
-`
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	observation, err := OpenObservation(ctx, store, cbm, "", []string{repo})
+	observation, err := OpenObservation(ctx, store, "", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := observation.Step(ctx, now)
-	if first.BaseErr != nil || first.Base.Target != a || !first.Base.Graph.Updated || first.Base.Graph.Err != nil ||
+	if first.BaseErr != nil || first.Base.Target != a ||
 		first.Base.Semantic.Err == nil || !strings.Contains(first.Base.Semantic.Err.Error(), "not prepared") ||
 		len(first.Group.Publications) != 0 || len(first.Group.Errors) != 0 || first.Group.Maintenance == nil {
 		t.Fatalf("unprepared: %+v", first)
-	}
-	if graph, err := store.ReadGraph(a); err != nil || graph == nil || len(graph.Nodes) == 0 {
-		t.Fatalf("graph A: sha=%s graph=%+v err=%v", a, graph, err)
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil {
@@ -100,7 +82,7 @@ esac
 		t.Fatal(err)
 	}
 	retry := observation.Step(ctx, now)
-	if retry.BaseErr != nil || retry.Base.Graph.Err != nil || retry.Base.Graph.Updated || retry.Base.Semantic.Err != nil ||
+	if retry.BaseErr != nil || retry.Base.Semantic.Err != nil ||
 		retry.Base.Semantic.Updated || len(retry.Group.Publications) != 1 || len(retry.Group.Errors) != 0 || retry.Group.Maintenance != nil {
 		t.Fatalf("retry after prepare: %+v", retry)
 	}
@@ -111,12 +93,12 @@ esac
 	b := commit("B")
 	git("branch", "-f", "base", b)
 	write("a.md", "first line\nworking edit\n")
-	observation, err = OpenObservation(ctx, store, filepath.Join(root, "missing-cbm"), "", []string{repo})
+	observation, err = OpenObservation(ctx, store, "", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	next := observation.Step(ctx, now.Add(time.Second))
-	if next.BaseErr != nil || next.Base.Target != b || next.Base.Graph.Err == nil || next.Base.Graph.Updated ||
+	if next.BaseErr != nil || next.Base.Target != b ||
 		next.Base.Semantic.Err != nil || !next.Base.Semantic.Updated || next.Base.Semantic.Build.Version != b ||
 		len(next.Group.Errors) != 0 || len(next.Group.Publications) != 1 || next.Group.Maintenance == nil {
 		t.Fatalf("advance: %+v", next)
@@ -125,7 +107,7 @@ esac
 	walkSemantic(t, ctx, observation.catalog, *profile, "", "a.md", []string{"first line", "new second"})
 	walkSemantic(t, ctx, observation.catalog, *profile, name, "a.md", []string{"first line", "working edit"})
 	idle := observation.Step(ctx, now.Add(2*time.Second))
-	if idle.BaseErr != nil || idle.Base.Graph.Err == nil || idle.Base.Semantic.Err != nil ||
+	if idle.BaseErr != nil || idle.Base.Semantic.Err != nil ||
 		idle.Base.Semantic.Updated || len(idle.Group.Publications) != 0 || idle.Group.Maintenance != nil || len(idle.Group.Errors) != 0 {
 		t.Fatalf("idle: %+v", idle)
 	}
@@ -149,7 +131,7 @@ esac
 
 	missingStore := store
 	missingStore.storage = []byte(fmt.Sprintf(`{"directory":%q}`, filepath.Join(root, "missing")))
-	unavailable, err := OpenObservation(ctx, missingStore, cbm, "", []string{repo})
+	unavailable, err := OpenObservation(ctx, missingStore, "", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,19 +142,30 @@ esac
 	unavailable.Stop(ctx, now)
 	noProfile := store
 	noProfile.semantic = nil
-	graphOnly, err := OpenObservation(ctx, noProfile, cbm, "", []string{repo})
+	withoutProfile, err := OpenObservation(ctx, noProfile, "", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
-	limited = graphOnly.Step(ctx, now)
+	limited = withoutProfile.Step(ctx, now)
 	if limited.BaseErr != nil || limited.Base.Semantic.Err == nil || !strings.Contains(limited.Base.Semantic.Err.Error(), "profile") ||
 		len(limited.Group.Publications) != 0 || limited.Group.Maintenance == nil || len(limited.Group.Errors) != 0 {
 		t.Fatalf("missing profile: %+v", limited)
 	}
-	graphOnly.Stop(ctx, now)
+	withoutProfile.Stop(ctx, now)
+	badProfile := store
+	badProfile.semantic = []byte(`{"embedder":{"provider":"local","dimensions":0}}`)
+	invalidProfile, err := OpenObservation(ctx, badProfile, "", []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited = invalidProfile.Step(ctx, now)
+	if limited.BaseErr != nil || limited.Base.Semantic.Err == nil || len(limited.Group.Publications) != 0 {
+		t.Fatalf("invalid profile: %+v", limited)
+	}
+	invalidProfile.Stop(ctx, now)
 	noRef := store
 	noRef.baseRef = nil
-	unconfigured, err := OpenObservation(ctx, noRef, cbm, "", nil)
+	unconfigured, err := OpenObservation(ctx, noRef, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +175,7 @@ esac
 	}
 	unconfigured.Stop(ctx, now)
 	other := t.TempDir()
-	if _, err := OpenObservation(ctx, store, cbm, "", []string{other}); err == nil {
+	if _, err := OpenObservation(ctx, store, "", []string{other}); err == nil {
 		t.Fatal("accepted a non-worktree root")
 	}
 }

@@ -2,7 +2,6 @@ package index
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +11,7 @@ import (
 	"github.com/YegorMy/helios/internal/catalog"
 )
 
-func TestUpdateBaseIndependentIndexes(t *testing.T) {
+func TestUpdateBaseSemantic(t *testing.T) {
 	root, repo, write, commit := captureFixture(t)
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
@@ -63,9 +62,9 @@ func TestUpdateBaseIndependentIndexes(t *testing.T) {
 	}
 	*inputs = nil
 	options := &BaseSemanticOptions{Catalog: db, Profile: profile, Embed: embed}
-	result, err := store.UpdateBase(ctx, filepath.Join(root, "missing-cbm"), options)
+	result, err := store.UpdateBase(ctx, options)
 	wantB := []string{"# a.md\n# Lines 2-2\n\nnew second"}
-	if err != nil || result.Target != b || result.Graph.Err == nil || result.Graph.Updated ||
+	if err != nil || result.Target != b ||
 		result.Semantic.Err != nil || !result.Semantic.Updated || result.Semantic.Build.Version != b ||
 		result.Semantic.Build.Found != 1 || result.Semantic.Build.New != 1 ||
 		!reflect.DeepEqual(*inputs, wantB) {
@@ -76,39 +75,11 @@ func TestUpdateBaseIndependentIndexes(t *testing.T) {
 		t.Fatalf("base view=%+v err=%v", view, err)
 	}
 	walkSemantic(t, ctx, db, profile, "", "a.md", []string{"first line", "new second"})
-	log := filepath.Join(root, "indexed")
-	cbm := filepath.Join(root, "cbm")
-	script := fmt.Sprintf(`#!/bin/sh
-case "$3" in
-  index_repository)
-    cat "$5/a.md" > %q || exit 1
-    printf '%%s\n' '{"project":"fixture"}'
-    ;;
-  query_graph)
-    case "$*" in
-      *"MATCH (f:File)"*) printf '%%s\n' '{"rows":[["a.md"]],"has_more":false}' ;;
-      *) printf '%%s\n' '{"rows":[],"has_more":false}' ;;
-    esac
-    ;;
-  *) exit 1 ;;
-esac
-`, log)
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
 	*inputs = nil
-	next, err := store.UpdateBase(ctx, cbm, options)
-	if err != nil || next.Target != b || next.Graph.Err != nil || !next.Graph.Updated ||
+	next, err := store.UpdateBase(ctx, options)
+	if err != nil || next.Target != b ||
 		next.Semantic.Err != nil || next.Semantic.Updated || next.Semantic.Build != (SemanticBuild{}) || len(*inputs) != 0 {
 		t.Fatalf("second pass=%+v inputs=%q err=%v", next, *inputs, err)
-	}
-	indexed, err := os.ReadFile(log)
-	if err != nil || string(indexed) != "first line\nnew second" {
-		t.Fatalf("CBM input=%q err=%v", indexed, err)
-	}
-	graph, err := store.ReadGraph(b)
-	if err != nil || graph == nil || len(graph.Nodes) == 0 {
-		t.Fatalf("graph SHA=%s graph=%+v err=%v", b, graph, err)
 	}
 	viewAfter, err := db.View(ctx, profile.Contract, "")
 	if err != nil || !reflect.DeepEqual(viewAfter, view) {

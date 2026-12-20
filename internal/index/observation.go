@@ -11,7 +11,6 @@ import (
 
 type Observation struct {
 	store   Store
-	cbm     string
 	catalog *catalog.Catalog
 	options *BaseSemanticOptions
 	limit   error
@@ -31,7 +30,7 @@ type ObservationStopResult struct {
 	CloseErr error
 }
 
-func OpenObservation(ctx context.Context, store Store, cbm, module string, roots []string) (*Observation, error) {
+func OpenObservation(ctx context.Context, store Store, module string, roots []string) (*Observation, error) {
 	profile, embed, session, profileErr := store.embeddingProfile()
 	path, days, storageErr := store.Storage()
 	var c *catalog.Catalog
@@ -52,7 +51,7 @@ func OpenObservation(ctx context.Context, store Store, cbm, module string, roots
 		}
 		return nil, err
 	}
-	o := &Observation{store: store, cbm: cbm, catalog: c, group: group, session: session, limit: errors.Join(profileErr, storageErr)}
+	o := &Observation{store: store, catalog: c, group: group, session: session, limit: errors.Join(profileErr, storageErr)}
 	group.session = session
 	group.block = o.block
 	if o.limit == nil {
@@ -70,7 +69,7 @@ func (o *Observation) Step(ctx context.Context, now time.Time) ObservationResult
 	if o.limit != nil {
 		options = nil
 	}
-	base, err := o.store.UpdateBase(ctx, o.cbm, options)
+	base, err := o.store.UpdateBase(ctx, options)
 	if o.session != nil && o.session.attempts > attempts && (err != nil || base.Semantic.Err != nil) {
 		o.block(errors.Join(err, base.Semantic.Err))
 	}
