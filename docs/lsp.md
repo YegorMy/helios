@@ -1,0 +1,161 @@
+# Настройка навигации
+
+Для примера нужны Git, Helios, Drey, Go и отдельно установленный
+`gopls`. Для остальных языков настрой только нужные серверы. Векторы,
+модели и команды `prepare` и `watch` здесь не участвуют.
+
+Запускай анализаторы только на доверенных проектах. Они работают
+с правами твоего пользователя, вызывают внешние программы и могут
+читать зависимости вне проекта. Отбор исходников Helios — не песочница.
+
+## Собрать Drey
+
+Helios обращается к языковому серверу через go-lsp и `drey serve`.
+Нужны две поправки:
+
+* [go-lsp #32](https://github.com/owenrumney/go-lsp/pull/32) разбирает
+  числовой `textDocumentSync`, в том числе выключенную синхронизацию.
+  [go.mod](../go.mod) выбирает форк на `0f38027d6d5b`. Собирай Helios
+  из корня модуля, чтобы Go применил `replace`.
+* [Drey #6](https://github.com/mario/drey/pull/6) позволяет клиенту
+  завершиться, когда соединение уже закрыто, а stdin ещё открыт.
+  Нужна указанная ниже ревизия, не просто версия 0.1.10.
+
+Выбери новый каталог вне рабочего дерева. Нужны Rust и Cargo. Git
+загрузит исходники, Cargo может скачать зависимости. Если исходники
+этой ревизии и зависимости уже есть, выполни только сборку с
+`--locked --offline` в каталоге Drey.
+
+```sh
+out=/absolute/path/to/helios-tools
+rev=cc8cc998a27f00b5af1fadd09ffde8077a6f95c6
+git init -q "$out/drey-src"
+git -C "$out/drey-src" fetch --depth=1 https://github.com/YegorMy/drey.git "$rev"
+git -C "$out/drey-src" checkout -q --detach "$rev"
+cargo build --manifest-path "$out/drey-src/Cargo.toml" --release --locked --target-dir "$out/build"
+```
+
+Исполняемый файл — `$out/build/release/drey`. Не запускай `drey install`:
+заменять команды языковых серверов в системе не нужно.
+
+## На машине
+
+Узнай путь к **проектному** файлу командой `helios config-path --repo DIR`.
+Если это `…/helios/projects/<id>.json`, то **машинный** файл —
+`…/helios/lsp.json`, на уровень выше. Для него задай три абсолютных
+пути. Ниже и в TOML замени примеры на свои, без `~` и переменных оболочки.
+
+```json
+{
+  "drey": "/opt/helios-tools/build/release/drey",
+  "config": "/home/me/.config/helios/drey.toml",
+  "runtime_dir": "/home/me/.hl-run"
+}
+```
+
+Выдели короткий каталог `runtime_dir` только для Helios: путь вместе с
+`/daemon.sock` должен поместиться в адрес Unix-сокета. Не используй
+каталог Drey из редактора. В файл `config` запиши TOML.
+Команды должны указывать на настоящие серверы, не на обёртки Drey.
+В `PATH` нужны каталоги соответствующих инструментов, включая Node.js
+для Pyright и TypeScript. Пустые `root_markers` оставляют анализатор
+в корне подготовленной копии.
+
+```toml
+[daemon]
+idle_timeout_secs = 150
+max_backends = 4
+
+[server.gopls]
+command = "/opt/bin/gopls"
+root_markers = []
+[server.gopls.env]
+PATH = "/opt/go/bin:/usr/bin:/bin"
+GOPROXY = "off"
+GONOPROXY = "none"
+GOTOOLCHAIN = "local"
+
+[server.rust-analyzer]
+command = "/opt/bin/rust-analyzer"
+root_markers = []
+[server.rust-analyzer.env]
+PATH = "/opt/rust/bin:/usr/bin:/bin"
+CARGO_NET_OFFLINE = "true"
+
+[server.pyright]
+command = "/opt/bin/pyright-langserver"
+args = ["--stdio"]
+root_markers = []
+[server.pyright.env]
+PATH = "/opt/bin:/usr/bin:/bin"
+
+[server.typescript]
+command = "/opt/bin/typescript-language-server"
+args = ["--stdio"]
+root_markers = []
+[server.typescript.env]
+PATH = "/opt/bin:/usr/bin:/bin"
+npm_config_offline = "true"
+```
+
+Первый запрос запускает выделенный демон. Он наследует окружение
+запустившего его процесса и читает TOML один раз. После изменения
+TOML или окружения дождись окончания запросов и останови именно
+этот демон. Следующий запрос запустит его заново. Для примера выше:
+
+```sh
+DREY_RUNTIME_DIR=/home/me/.hl-run /opt/helios-tools/build/release/drey status --json
+DREY_RUNTIME_DIR=/home/me/.hl-run /opt/helios-tools/build/release/drey stop
+```
+
+В примере Drey освобождает простаивающий сервер при периодической
+уборке после 150 секунд простоя. При запуске ещё одного сервера
+вытеснение возможно и раньше. Четыре сервера — мягкий предел,
+не ограничение потребления памяти.
+
+## В проекте
+
+Для простого примера с Go раздел `lsp` можно опустить. Если он нужен,
+добавь его в **проектный** файл, сохранив остальные поля. Пример
+отключает скрипты сборки и процедурные макросы Rust, автоматическую
+загрузку типов TypeScript и задаёт интерпретатор Python.
+
+```json
+{
+  "lsp": {
+    "timeout_ms": 60000,
+    "servers": {
+      "rust-analyzer": {
+        "initialization_options": {
+          "cargo": {"buildScripts": {"enable": false}},
+          "procMacro": {"enable": false},
+          "checkOnSave": false
+        }
+      },
+      "pyright": {
+        "configuration": {
+          "python": {"pythonPath": "/opt/bin/python3"},
+          "python.analysis": {"extraPaths": ["special"]}
+        }
+      },
+      "typescript": {
+        "initialization_options": {"disableAutomaticTypingAcquisition": true}
+      }
+    }
+  }
+}
+```
+
+`initialization_options` получает сервер при инициализации.
+`configuration` задаёт ответы на запросы `workspace/configuration`:
+ключ — полное имя секции, например `python.analysis`, а не вложенный
+путь. Для незаданной секции сервер получает `null`. Если для разрешения
+импортов нужны зависимости, подготовь их локально. Не все возможности
+сборки доступны с этими настройками.
+
+По умолчанию на пакет отводится 60 секунд. Первый запрос может занять
+больше времени, чем повторный: например, Helios ждёт от нового
+rust-analyzer сигнала `quiescent`. Если загрузка не укладывается
+в срок, увеличь `lsp.timeout_ms` перед повтором.
+
+[Попробовать на маленьком проекте](quickstart.md#подготовить-пример).
