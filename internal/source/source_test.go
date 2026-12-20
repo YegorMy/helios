@@ -6,12 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestWithCommitUsesSelectedTree(t *testing.T) {
+func TestReadCommitUsesSelectedTree(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repo := t.TempDir()
@@ -82,67 +81,15 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 	if err != nil || sha != selected {
 		t.Fatalf("ReadCommit sha=%q err=%v", sha, err)
 	}
-	err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
-		if sha != selected || prefix != "web/" {
-			t.Fatalf("sha=%s prefix=%q", sha, prefix)
+	for name, want := range map[string]string{"app.go": "old", "second file.go": "second blob", "generator.go": strings.Repeat("x", 8200), "c-after.go": "after binary", "late-nul.go": strings.Repeat("a", 8192) + "\x00", "private-next.go": literal} {
+		if string(files["web/"+name]) != want {
+			t.Errorf("%s: unexpected content", name)
 		}
-		b, err := os.ReadFile(filepath.Join(root, "app.go"))
-		if err != nil {
-			t.Fatal(err)
+	}
+	for _, name := range []string{".secret", "node_modules/pkg", "link", "gen/skip.go", "schema-old.ts", "oversize.go", "binary.dat", "private-copy.go"} {
+		if _, ok := files["web/"+name]; ok {
+			t.Errorf("%s unexpectedly selected", name)
 		}
-		if string(b) != "old" {
-			t.Fatalf("content %q", b)
-		}
-		if _, err := os.Stat(filepath.Join(root, ".secret")); !os.IsNotExist(err) {
-			t.Fatal("secret materialized")
-		}
-		if _, err := os.Stat(filepath.Join(root, "node_modules")); !os.IsNotExist(err) {
-			t.Fatal("node_modules materialized")
-		}
-		b, err = os.ReadFile(filepath.Join(root, "second file.go"))
-		if err != nil || string(b) != "second blob" {
-			t.Fatalf("second blob=%q err=%v", b, err)
-		}
-		if _, err := os.Lstat(filepath.Join(root, "link")); !os.IsNotExist(err) {
-			t.Fatal("symlink materialized")
-		}
-		for _, name := range []string{"gen", "schema-old.ts", "oversize.go", "binary.dat", "private-copy.go"} {
-			if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
-				t.Fatalf("%s materialized: %v", name, err)
-			}
-		}
-		for name, want := range map[string]string{"generator.go": strings.Repeat("x", 8200), "c-after.go": "after binary", "late-nul.go": strings.Repeat("a", 8192) + "\x00", "private-next.go": literal} {
-			got, err := os.ReadFile(filepath.Join(root, name))
-			if err != nil || string(got) != want {
-				t.Fatalf("%s content mismatch: len=%d err=%v", name, len(got), err)
-			}
-		}
-		graphFiles := make(map[string][]byte)
-		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			graphFiles[prefix+filepath.ToSlash(rel)] = content
-			return nil
-		})
-		if err != nil || !reflect.DeepEqual(files, graphFiles) {
-			t.Fatalf("direct and graph files differ: direct=%d graph=%d err=%v", len(files), len(graphFiles), err)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	stop := errors.New("stop reading")
 	calls := 0
@@ -162,11 +109,8 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = WithCommit(context.Background(), repo, selected, selection, func(root, prefix, sha string) error {
-			entries, err := os.ReadDir(root)
-			if err != nil || len(entries) != 0 || prefix != sourceRoot+"/" || sha != selected {
-				t.Fatalf("root=%q entries=%v prefix=%q sha=%q err=%v", sourceRoot, entries, prefix, sha, err)
-			}
+		_, err = ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
+			t.Fatal("unexpected file")
 			return nil
 		})
 		if err != nil {
@@ -179,7 +123,7 @@ func TestWithCommitUsesSelectedTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = WithCommit(context.Background(), repo, selected, selection, func(string, string, string) error {
+		_, err = ReadCommit(context.Background(), repo, selected, selection, func(string, []byte) error {
 			called = true
 			return nil
 		})
@@ -243,7 +187,7 @@ func TestSelectRoot(t *testing.T) {
 	}
 }
 
-func TestWithCommitEmptyRoot(t *testing.T) {
+func TestReadCommitEmptyRoot(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repo := t.TempDir()
@@ -265,20 +209,15 @@ func TestWithCommitEmptyRoot(t *testing.T) {
 		run(args...)
 	}
 	resolved := run("rev-parse", "HEAD")
-	called := false
 	selection, err := Select(".", nil, DefaultMaxFileBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = WithCommit(context.Background(), repo, "", selection, func(root, prefix, sha string) error {
-		called = true
-		entries, err := os.ReadDir(root)
-		if err != nil || len(entries) != 0 || prefix != "" || sha != resolved {
-			t.Fatalf("entries=%v prefix=%q sha=%q err=%v", entries, prefix, sha, err)
-		}
+	sha, err := ReadCommit(context.Background(), repo, "", selection, func(string, []byte) error {
+		t.Fatal("unexpected file")
 		return nil
 	})
-	if err != nil || !called {
-		t.Fatalf("err=%v callback=%v", err, called)
+	if err != nil || sha != resolved {
+		t.Fatalf("err=%v sha=%v", err, sha)
 	}
 }
