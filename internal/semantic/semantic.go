@@ -137,7 +137,7 @@ func (p Plan) Execute(
 	result := Result{Occurrences: p.Occurrences(), Found: p.found}
 	for start := 0; start < len(p.missing); {
 		end, tokens := start, 0
-		for end < len(p.missing) {
+		for end < len(p.missing) && end-start < 1000 {
 			next := p.missing[end].tokens
 			if end > start && next > batchTarget-tokens {
 				break

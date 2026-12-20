@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -40,6 +41,21 @@ type RerankerOptions struct {
 	Model          string `json:"model"`
 	Endpoint       string `json:"endpoint"`
 	CandidateLimit int    `json:"candidate_limit"`
+}
+
+func VoyageForProfile(profile Profile) (*VoyageClient, error) {
+	if !profile.AllowVoyage {
+		return nil, fmt.Errorf("Voyage requires allow_voyage")
+	}
+	key := os.Getenv("VOYAGEAI_API_KEY")
+	if key == "" {
+		return nil, fmt.Errorf("Voyage requires VOYAGEAI_API_KEY")
+	}
+	model := ""
+	if profile.Reranker != nil {
+		model = profile.Reranker.Model
+	}
+	return NewVoyageClient(profile.Contract.Embedder, model, key, nil), nil
 }
 
 func (c Contract) ID() string {

@@ -78,6 +78,7 @@ func TestPrepareSemanticBase(t *testing.T) {
 		Found           int    `json:"found"`
 		New             int    `json:"new"`
 		EstimatedTokens int    `json:"estimated_tokens"`
+		EmbeddingTokens int    `json:"embedding_tokens"`
 	}
 	prepare := func() response {
 		t.Helper()

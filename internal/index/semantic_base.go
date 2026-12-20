@@ -18,6 +18,7 @@ type SemanticBuild struct {
 	Found           int
 	New             int
 	EstimatedTokens int
+	EmbeddingTokens int
 }
 
 type EmbedFunc func(context.Context, []string) ([][]float32, error)
@@ -173,9 +174,6 @@ func embedSemantic(ctx context.Context, c *catalog.Catalog, view catalog.View, f
 	}, profile.Contract.CharsPerToken)
 	if err != nil {
 		return semantic.Result{}, SemanticBuild{}, err
-	}
-	if plan.Missing() > 0 && profile.Contract.Embedder.Protocol != "local-terms-v1" && !profile.AllowVoyage {
-		return semantic.Result{}, SemanticBuild{}, fmt.Errorf("embedding is not allowed by profile")
 	}
 	result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed)
 	if err != nil {

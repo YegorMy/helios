@@ -3,10 +3,37 @@ package semantic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestPlanInputLimit(t *testing.T) {
+	var fragments []Fragment
+	for i := 0; i < 1001; i++ {
+		fragments = append(fragments, Fragment{Input: fmt.Sprint(i)})
+	}
+	ctx := context.Background()
+	plan, err := Prepare(ctx, "contract", fragments, func(context.Context, []Key) (map[Key]struct{}, error) {
+		return nil, nil
+	}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	result, err := plan.Execute(ctx, 10000, 10000, func(_ context.Context, inputs []string) ([][]float32, error) {
+		sizes = append(sizes, len(inputs))
+		vectors := make([][]float32, len(inputs))
+		for i := range inputs {
+			vectors[i] = []float32{1}
+		}
+		return vectors, nil
+	})
+	if err != nil || !reflect.DeepEqual(sizes, []int{1000, 1}) || len(result.NewVectors) != 1001 {
+		t.Fatalf("sizes=%v vectors=%d err=%v", sizes, len(result.NewVectors), err)
+	}
+}
 
 func prepareAndExecute(
 	ctx context.Context,

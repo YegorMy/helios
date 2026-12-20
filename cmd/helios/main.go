@@ -32,7 +32,7 @@ config-path prints the location of this project's optional JSON settings.
 Cleanup prints a plan. Only --execute applies it.
 
 Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
-Prepare the local semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.
+Prepare the semantic base at base_ref using the configured embedder. For code, pass the supplied code-chunk index.mjs.
 Watch the configured base and selected worktrees until interrupted. Prints JSON lines.
 MCP serves research_code over stdio. Neither search command builds an index.
 `
@@ -169,7 +169,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			Found           int    `json:"found"`
 			New             int    `json:"new"`
 			EstimatedTokens int    `json:"estimated_tokens"`
-		}{build.Version, build.Found, build.New, build.EstimatedTokens})
+			EmbeddingTokens int    `json:"embedding_tokens"`
+		}{build.Version, build.Found, build.New, build.EstimatedTokens, build.EmbeddingTokens})
 	}
 	search := func(ctx context.Context, query research.Query) (research.Result, error) {
 		return research.Search(ctx, query, store)
