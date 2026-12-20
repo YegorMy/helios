@@ -119,20 +119,6 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if stale.Semantic.Status != "base_only" || len(stale.Hits) != 0 {
 		t.Fatalf("old revision: %+v", stale)
 	}
-	var comparison research.GraphResult
-	if err := json.Unmarshal([]byte(invoke("graph", `{"before":"`+a+`","revision":"`+b+`"}`)), &comparison); err != nil {
-		t.Fatal(err)
-	}
-	if comparison.BeforeGraph == nil || comparison.BeforeGraph.Revision != a || comparison.Graph.Revision != b || len(comparison.Hits) == 0 {
-		t.Fatalf("comparison: %+v", comparison)
-	}
-	for _, hit := range comparison.Hits {
-		for _, reason := range hit.Reasons {
-			if reason.Source == "semantic" {
-				t.Fatalf("comparison: %+v", comparison)
-			}
-		}
-	}
 	git("checkout", "-qb", "topic", b)
 	write("branch unique fragment\n")
 	c := commit()

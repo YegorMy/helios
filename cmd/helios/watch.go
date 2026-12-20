@@ -31,10 +31,8 @@ type watchError struct {
 
 type watchStatus struct {
 	Target        string       `json:"target"`
-	Graph         string       `json:"graph"`
 	Semantic      string       `json:"semantic"`
 	BaseError     string       `json:"base_error,omitempty"`
-	GraphError    string       `json:"graph_error,omitempty"`
 	SemanticError string       `json:"semantic_error,omitempty"`
 	Remaining     int          `json:"remaining"`
 	Errors        []watchError `json:"errors,omitempty"`
@@ -51,20 +49,14 @@ func watchOutput(out io.Writer) func(index.ObservationResult) error {
 	encoder := json.NewEncoder(out)
 	var previous *watchStatus
 	return func(result index.ObservationResult) error {
-		status := watchStatus{Target: result.Base.Target, Graph: "unavailable", Semantic: "unavailable", Remaining: result.Group.Remaining}
+		status := watchStatus{Target: result.Base.Target, Semantic: "unavailable", Remaining: result.Group.Remaining}
 		if result.BaseErr != nil {
 			status.Target = ""
 			status.BaseError = result.BaseErr.Error()
 		} else if status.Target != "" {
-			if result.Base.Graph.Err == nil {
-				status.Graph = "current"
-			}
 			if result.Base.Semantic.Err == nil {
 				status.Semantic = "current"
 			}
-		}
-		if result.Base.Graph.Err != nil {
-			status.GraphError = result.Base.Graph.Err.Error()
 		}
 		if result.Base.Semantic.Err != nil {
 			status.SemanticError = result.Base.Semantic.Err.Error()

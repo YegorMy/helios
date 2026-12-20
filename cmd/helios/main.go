@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -22,23 +21,29 @@ import (
 const usage = `Usage:
   helios config-path --repo DIR
   helios cleanup --repo DIR [--execute]
-  helios index --repo DIR --cbm PATH [--revision REV]
   helios prepare --repo DIR [--code-chunk PATH]
-  helios watch --repo DIR --cbm PATH --worktree DIR [--worktree DIR ...] [--code-chunk PATH]
+  helios watch --repo DIR --worktree DIR [--worktree DIR ...] [--code-chunk PATH]
   helios vector --repo DIR
-  helios graph --repo DIR
+  helios lsp --repo DIR
   helios mcp --repo DIR
 
-config-path prints the location of this project's optional JSON settings.
-Cleanup prints a plan. Only --execute applies it.
+Vector and lsp read one JSON object from stdin. Use the Git root as DIR.
+Default: HEAD. Select one revision, full ref or worktree=true for uncommitted changes.
+  vector: find behavior with {"question":"Where is the total price calculated?"}.
+          Requires a prepared index. VoyageAI embeds and reranks; charges may apply.
+  lsp: navigate a trusted project with Drey and a local language server, without models.
+       Example: {"requests":[{"op":"incoming","path":"price.go","symbol":"Price"}]}
+       Use one server per batch. Paths are relative to the Git root.
+       symbols lists declarations in a file. definition takes a use site.
+       references, incoming and outgoing take an exact symbol in that file or a position.
+       Positions use 1-based line and column (UTF-16). Use limit and offset per request.
+       Check skipped files and server state. No matches does not prove no uses.
 
-Index a Git commit (default: HEAD). Vector and graph read one JSON object from stdin. Neither builds an index.
-  vector: find behavior with {"question":"Where is the total price calculated?"}. VoyageAI reranks matches and may incur charges.
-  graph: find definitions by symbol or path. For shop.Price use {"symbol":"Price","path":"shop/price.go"}.
-         Add "relation":"calls","direction":"incoming" for callers or "outgoing" for callees. No models.
-Prepare the semantic base at base_ref using the configured embedder. For code, pass the supplied code-chunk index.mjs.
-Watch the configured base and selected worktrees until interrupted. Prints JSON lines.
-MCP serves vector_search and graph_search over stdio.
+config-path prints the project settings path. Machine settings: helios/lsp.json next to projects/.
+prepare builds the semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.
+watch updates that base and selected worktrees until interrupted. Prints JSON lines.
+cleanup previews semantic cache removal. Only --execute applies it.
+MCP serves vector_search and lsp_search over stdio.
 `
 
 func main() {
@@ -57,23 +62,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "config-path" && command != "cleanup" && command != "index" && command != "prepare" && command != "watch" && command != "vector" && command != "graph" && command != "mcp" {
+	if command != "config-path" && command != "cleanup" && command != "prepare" && command != "watch" && command != "vector" && command != "lsp" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	repo := flags.String("repo", "", "")
-	var cbm, revision, codeChunk *string
+	var codeChunk *string
 	var execute *bool
 	var roots worktreeFlags
 	if command == "cleanup" {
 		execute = flags.Bool("execute", false, "")
-	}
-	if command == "index" || command == "watch" {
-		cbm = flags.String("cbm", "", "")
-	}
-	if command == "index" {
-		revision = flags.String("revision", "", "")
 	}
 	if command == "prepare" || command == "watch" {
 		codeChunk = flags.String("code-chunk", "", "")
@@ -93,9 +92,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	if *repo == "" {
 		return errors.New("--repo is required")
-	}
-	if (command == "index" || command == "watch") && *cbm == "" {
-		return errors.New("--cbm is required")
 	}
 	if command == "watch" {
 		if len(roots) == 0 {
@@ -122,15 +118,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		sigpipe := make(chan os.Signal, 1)
 		signal.Notify(sigpipe, syscall.SIGPIPE)
 		defer signal.Stop(sigpipe)
-		path, err := filepath.Abs(*cbm)
-		if err != nil {
-			return fmt.Errorf("CBM path: %w", err)
-		}
 		store, err := index.Open(ctx, *repo)
 		if err != nil {
 			return err
 		}
-		observation, err := index.OpenObservation(ctx, store, path, *codeChunk, roots)
+		observation, err := index.OpenObservation(ctx, store, *codeChunk, roots)
 		if err != nil {
 			return err
 		}
@@ -150,19 +142,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			Plan     index.MaintenancePlan `json:"plan"`
 		}{Executed: *execute, Plan: plan})
 	}
-	if command == "index" {
-		path, err := filepath.Abs(*cbm)
-		if err != nil {
-			return fmt.Errorf("CBM path: %w", err)
-		}
-		sha, err := store.Build(ctx, *revision, path)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(out).Encode(struct {
-			Revision string `json:"revision"`
-		}{Revision: sha})
-	}
 	if command == "prepare" {
 		build, err := store.Prepare(ctx, *codeChunk)
 		if err != nil {
@@ -179,16 +158,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	vector := func(ctx context.Context, query research.VectorQuery) (research.VectorResult, error) {
 		return research.Vector(ctx, query, store)
 	}
-	graph := func(ctx context.Context, query research.GraphQuery) (research.GraphResult, error) {
-		return research.Graph(ctx, query, store)
+	lsp := func(ctx context.Context, query research.LSPQuery) (research.LSPResult, error) {
+		return research.LSP(ctx, query, store)
 	}
 	if command == "mcp" {
-		return mcpserver.New(vector, graph).Run(ctx, &mcp.StdioTransport{})
+		return mcpserver.New(vector, lsp).Run(ctx, &mcp.StdioTransport{})
 	}
 	if command == "vector" {
 		return runQuery(ctx, in, out, vector)
 	}
-	return runQuery(ctx, in, out, graph)
+	return runQuery(ctx, in, out, lsp)
 }
 
 func runQuery[Q, R any](ctx context.Context, in io.Reader, out io.Writer, search func(context.Context, Q) (R, error)) error {

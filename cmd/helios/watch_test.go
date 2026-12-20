@@ -23,7 +23,7 @@ import (
 func TestWatch(t *testing.T) {
 	if root := os.Getenv("HELIOS_WATCH_CLOSED_STDOUT_TEST"); root != "" {
 		repo := filepath.Join(root, "repo")
-		os.Args = []string{"helios", "watch", "--repo", repo, "--cbm", filepath.Join(root, "missing-cbm"), "--worktree", repo}
+		os.Args = []string{"helios", "watch", "--repo", repo, "--worktree", repo}
 		main()
 		return
 	}
@@ -139,7 +139,7 @@ func TestWatch(t *testing.T) {
 	defer reader.Close()
 	done := make(chan error, 1)
 	go func() {
-		err := run(watchCtx, []string{"watch", "--repo", repo, "--cbm", filepath.Join(root, "missing-cbm"), "--worktree", repo, "--worktree", tree}, strings.NewReader(""), writer)
+		err := run(watchCtx, []string{"watch", "--repo", repo, "--worktree", repo, "--worktree", tree}, strings.NewReader(""), writer)
 		writer.CloseWithError(err)
 		done <- err
 	}()
@@ -174,7 +174,7 @@ func TestWatch(t *testing.T) {
 		return watchLine{}
 	}
 	first := next()
-	if first.Target != a || first.Graph != "unavailable" || first.GraphError == "" || first.Semantic != "current" ||
+	if first.Target != a || first.Semantic != "current" ||
 		first.Remaining != 2 || len(first.Errors) != 0 || len(first.Published) != 2 {
 		t.Fatalf("first: %+v", first)
 	}
@@ -193,7 +193,7 @@ func TestWatch(t *testing.T) {
 	for {
 		line := next()
 		if line.Target == b && line.Semantic == "current" {
-			if line.Graph != "unavailable" || line.GraphError == "" || line.Remaining != 2 {
+			if line.Remaining != 2 {
 				t.Fatalf("advanced: %+v", line)
 			}
 			break

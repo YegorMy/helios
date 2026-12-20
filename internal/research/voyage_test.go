@@ -135,25 +135,6 @@ func TestSearchVoyage(t *testing.T) {
 	if err != nil || build.EmbeddingTokens != 17 {
 		t.Fatalf("prepare: %+v, %v", build, err)
 	}
-	cbm := filepath.Join(root, "cbm")
-	script := `#!/bin/sh
-case "$3" in
-  index_repository) printf '%s\n' '{"project":"fixture"}' ;;
-  query_graph)
-    case "$*" in
-      *DEFINES*) printf '%s\n' '{"rows":[["doc0.md","Orchard","1","Function","1"]],"has_more":false}' ;;
-      *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["doc0.md"]],"has_more":false}' ;;
-      *) printf '%s\n' '{"rows":[],"has_more":false}' ;;
-    esac ;;
-  *) exit 1 ;;
-esac
-`
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Build(ctx, "", cbm); err != nil {
-		t.Fatal(err)
-	}
 	result, err := Vector(ctx, q, store)
 	if err != nil || result.Semantic.Status != "exact" || result.Usage == nil || *result.Usage != (Usage{11, 23}) || len(result.Hits) != 6 || result.Hits[0].Path != "doc7.md" {
 		t.Fatalf("search: %+v, %v", result, err)
@@ -170,10 +151,6 @@ esac
 	}
 	if !reflect.DeepEqual(paths, []string{"doc7.md", "doc0.md", "doc1.md", "doc2.md", "doc3.md", "doc4.md"}) {
 		t.Fatalf("reranker order: %v", paths)
-	}
-	nav, err := Graph(ctx, GraphQuery{Symbol: "Orchard"}, store)
-	if err != nil || nav.Graph.Status != "exact" || len(nav.Hits) != 1 || nav.Hits[0].Symbol != "Orchard" || len(stages) != 3 {
-		t.Fatalf("navigation: %+v, %v, %v", nav, err, stages)
 	}
 	mode = "fail"
 	failed, err := Vector(ctx, q, store)

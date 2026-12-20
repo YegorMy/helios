@@ -1,6 +1,11 @@
 package research
 
-import "github.com/YegorMy/helios/internal/source"
+import (
+	"github.com/YegorMy/helios/internal/lspclient"
+	"github.com/YegorMy/helios/internal/lspview"
+	"github.com/YegorMy/helios/internal/navigation"
+	"github.com/YegorMy/helios/internal/source"
+)
 
 type VectorQuery struct {
 	Question string            `json:"question"`
@@ -10,23 +15,20 @@ type VectorQuery struct {
 	Shown    source.ShownLines `json:"shown,omitempty"`
 }
 
-type GraphQuery struct {
-	Before      string            `json:"before,omitempty"`
-	BeforeShown source.ShownLines `json:"before_shown,omitempty"`
-	Revision    string            `json:"revision,omitempty"`
-	Ref         string            `json:"ref,omitempty"`
-	Worktree    bool              `json:"worktree,omitempty"`
-	Path        string            `json:"path,omitempty" jsonschema:"Repo-relative file containing the definition."`
-	Symbol      string            `json:"symbol,omitempty" jsonschema:"Exact declaration name without a package prefix (e.g. Price, not shop.Price)."`
-	Relation    string            `json:"relation,omitempty"`
-	Direction   string            `json:"direction,omitempty"`
-	Shown       source.ShownLines `json:"shown,omitempty"`
+type LSPQuery struct {
+	Revision string               `json:"revision,omitempty"`
+	Ref      string               `json:"ref,omitempty"`
+	Worktree bool                 `json:"worktree,omitempty"`
+	Requests []navigation.Request `json:"requests"`
 }
 
-type GraphResult struct {
-	BeforeGraph *Coverage `json:"before_graph,omitempty"`
-	Graph       Coverage  `json:"graph"`
-	Hits        []Hit     `json:"hits"`
+type LSPResult struct {
+	Revision string              `json:"revision"`
+	Worktree bool                `json:"worktree"`
+	Server   string              `json:"server"`
+	Snapshot lspview.Summary     `json:"snapshot"`
+	State    lspclient.State     `json:"state"`
+	Results  []navigation.Result `json:"results"`
 }
 
 type VectorResult struct {
@@ -59,16 +61,6 @@ type Hit struct {
 }
 
 type Reason struct {
-	Source   string `json:"source"`
-	Kind     string `json:"kind"`
-	From     *End   `json:"from,omitempty"`
-	To       *End   `json:"to,omitempty"`
-	CallLine int    `json:"call_line,omitempty"`
-	Change   string `json:"change,omitempty"`
-}
-
-type End struct {
-	Path   string `json:"path"`
-	Symbol string `json:"symbol,omitempty"`
-	Line   int    `json:"line,omitempty"`
+	Source string `json:"source"`
+	Kind   string `json:"kind"`
 }
