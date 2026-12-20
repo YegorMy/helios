@@ -55,11 +55,12 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		return unavailable(fmt.Sprintf("open semantic catalog: %v", err))
 	}
 	defer db.Close()
-	vector, err := embedder.Query(ctx, question)
-	if err != nil {
-		return unavailable(fmt.Sprintf("semantic query: %v", err))
-	}
-	request := index.SemanticSearchRequest{Query: vector, Limit: 6, Shown: q.Shown, Filter: embedder.MatchWords(question)}
+	var queryErr error
+	request := index.SemanticSearchRequest{Query: func(ctx context.Context) ([]float32, error) {
+		var vector []float32
+		vector, queryErr = embedder.Query(ctx, question)
+		return vector, queryErr
+	}, Limit: 6, Shown: q.Shown, Filter: embedder.MatchWords(question)}
 	var coverage Coverage
 	var matches []semantic.Match
 	if target.tree != nil {
@@ -68,6 +69,12 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		coverage = Coverage{Status: state.Coverage, Revision: state.IndexedVersion, IndexedDigest: state.IndexedDigest, CurrentDigest: state.CurrentDigest}
 	} else {
 		coverage.Status, coverage.Revision, matches, err = store.SearchSemanticRevision(ctx, db, profile.Contract, target.address, target.sha, request)
+	}
+	if queryErr != nil {
+		if errors.Is(queryErr, context.Canceled) || errors.Is(queryErr, context.DeadlineExceeded) {
+			return Coverage{}, err
+		}
+		return unavailable(err.Error())
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailable("semantic_index_not_found")

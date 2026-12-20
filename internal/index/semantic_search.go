@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/YegorMy/helios/internal/catalog"
 	"github.com/YegorMy/helios/internal/semantic"
@@ -11,7 +12,7 @@ import (
 )
 
 type SemanticSearchRequest struct {
-	Query  []float32
+	Query  func(context.Context) ([]float32, error)
 	Limit  int
 	Shown  source.ShownLines
 	Filter func(semantic.Occurrence) bool
@@ -103,7 +104,11 @@ func selectSemanticRevisionView(ctx context.Context, c *catalog.Catalog, contrac
 }
 
 func searchSemanticView(ctx context.Context, c *catalog.Catalog, familyID, name string, hidden map[string]struct{}, request SemanticSearchRequest) ([]semantic.Match, error) {
-	return semantic.Nearest(request.Query, request.Limit, func(visit func(semantic.Occurrence, []float32) error) error {
+	query, err := request.Query(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("semantic query: %w", err)
+	}
+	return semantic.Nearest(query, request.Limit, func(visit func(semantic.Occurrence, []float32) error) error {
 		return c.Walk(ctx, familyID, name, func(occurrence semantic.Occurrence, vector []float32) error {
 			if _, ok := hidden[occurrence.Path]; ok {
 				return nil
