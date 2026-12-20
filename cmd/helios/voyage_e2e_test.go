@@ -142,8 +142,10 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := mcpserver.New(func(ctx context.Context, q research.Query) (research.Result, error) {
-		return research.Search(ctx, q, store)
+	server := mcpserver.New(func(ctx context.Context, q research.VectorQuery) (research.VectorResult, error) {
+		return research.Vector(ctx, q, store)
+	}, func(ctx context.Context, q research.GraphQuery) (research.GraphResult, error) {
+		return research.Graph(ctx, q, store)
 	})
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -157,23 +159,32 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
-	q := research.Query{Question: "quantum nebula", Worktree: true, Shown: source.ShownLines{"shown.md": {{Start: 1, End: 1}}}}
+	startGraph := len(snapshot())
+	var graphOut bytes.Buffer
+	if err := run(ctx, []string{"graph", "--repo", repo}, strings.NewReader(`{"symbols":["Price"]}`), &graphOut); err != nil {
+		t.Fatal(err)
+	}
+	graphResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "graph_search", Arguments: research.GraphQuery{Symbols: []string{"Price"}}})
+	if err != nil || graphResult.IsError || len(snapshot()) != startGraph {
+		t.Fatalf("graph made provider requests: result=%+v err=%v requests=%+v", graphResult, err, snapshot()[startGraph:])
+	}
+	q := research.VectorQuery{Question: "quantum nebula", Worktree: true, Shown: source.ShownLines{"shown.md": {{Start: 1, End: 1}}}}
 	queryJSON, err := json.Marshal(q)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var cliOut bytes.Buffer
 	start := len(snapshot())
-	if err := run(ctx, []string{"research", "--repo", repo}, bytes.NewReader(queryJSON), &cliOut); err != nil {
+	if err := run(ctx, []string{"vector", "--repo", repo}, bytes.NewReader(queryJSON), &cliOut); err != nil {
 		t.Fatal(err)
 	}
-	var cli research.Result
+	var cli research.VectorResult
 	if err := json.Unmarshal(cliOut.Bytes(), &cli); err != nil {
 		t.Fatal(err)
 	}
 	cliRequests := snapshot()[start:]
 	start = len(snapshot())
-	mcpResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: q})
+	mcpResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "vector_search", Arguments: q})
 	if err != nil || mcpResult.IsError {
 		t.Fatalf("MCP: result=%+v err=%v", mcpResult, err)
 	}
@@ -181,7 +192,7 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mcpOutput research.Result
+	var mcpOutput research.VectorResult
 	if err := json.Unmarshal(raw, &mcpOutput); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +205,7 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 			t.Fatalf("search requests: %+v", rs)
 		}
 	}
-	semanticHits := func(result research.Result) []research.Hit {
+	semanticHits := func(result research.VectorResult) []research.Hit {
 		var hits []research.Hit
 		for _, hit := range result.Hits {
 			for _, reason := range hit.Reasons {
@@ -218,7 +229,7 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	}
 	q.Shown["visible.md"] = []source.LineRange{{Start: 1, End: 1}}
 	start = len(snapshot())
-	empty, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: q})
+	empty, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "vector_search", Arguments: q})
 	if err != nil || empty.IsError {
 		t.Fatalf("empty MCP: result=%+v err=%v", empty, err)
 	}
@@ -226,7 +237,7 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var emptyResult research.Result
+	var emptyResult research.VectorResult
 	if err := json.Unmarshal(raw, &emptyResult); err != nil {
 		t.Fatal(err)
 	}

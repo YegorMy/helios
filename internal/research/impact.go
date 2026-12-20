@@ -99,22 +99,6 @@ func nameWords(line string) []string {
 	})
 }
 
-func addMentionCandidates(groups map[End]*candidate, sha string, changes []source.FileDiff, names map[string]bool) {
-	for _, change := range changes {
-		for _, hunk := range change.Hunks {
-			for i, line := range hunk.After.Lines {
-				for _, word := range nameWords(line) {
-					if names[strings.ToLower(word)] {
-						addCandidate(groups, sha, End{Path: change.Path, Line: hunk.After.Start + i}, 0, 3,
-							Reason{Source: "patch", Kind: "mention"})
-						break
-					}
-				}
-			}
-		}
-	}
-}
-
 func addImpactEdges(groups map[End]*candidate, sha string, g *graph.Graph, changed source.ShownLines, changes map[graph.Edge]string) {
 	affected := make(map[int]bool)
 	for i, node := range g.Nodes {

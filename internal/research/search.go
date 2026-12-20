@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/YegorMy/helios/internal/graph"
@@ -15,62 +13,83 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
+func resolveTarget(ctx context.Context, store index.Store, revision, ref string, worktree bool) (searchTarget, error) {
+	var target searchTarget
+	if ref != "" && revision != "" {
+		return target, fmt.Errorf("ref and revision cannot be combined")
+	}
+	if worktree && (ref != "" || revision != "") {
+		return target, fmt.Errorf("worktree cannot be combined with ref or revision")
+	}
+	var err error
+	if worktree {
+		var tree source.Worktree
+		tree, err = source.ScanWorktree(ctx, store.Repo, store.Selection)
+		target.tree = &tree
+		target.address, target.sha = tree.Address, tree.Head
+	} else if ref != "" {
+		target.address, target.sha, err = source.ResolveRefSource(ctx, store.Repo, ref)
+	} else {
+		target.sha, err = source.ResolveCommit(ctx, store.Repo, revision)
+		target.address = source.Address{Kind: source.CommitAddress, Commit: target.sha}
+	}
+	return target, err
+}
+
+func Vector(ctx context.Context, q VectorQuery, store index.Store) (VectorResult, error) {
+	if strings.TrimSpace(q.Question) == "" {
+		return VectorResult{}, fmt.Errorf("question is required")
+	}
+	target, err := resolveTarget(ctx, store, q.Revision, q.Ref, q.Worktree)
+	if err != nil {
+		return VectorResult{}, err
+	}
+	result := VectorResult{Hits: []Hit{}}
+	result.Semantic, err = semanticCandidates(ctx, q, store, target, &result.Hits, &result.Usage)
+	if err != nil {
+		return VectorResult{}, usageError(err, result.Usage)
+	}
+	return result, nil
+}
+
+func Graph(ctx context.Context, q GraphQuery, store index.Store) (GraphResult, error) {
 	if q.Before != "" && (len(q.Paths) > 0 || len(q.Symbols) > 0 || q.Relation != "" || q.Direction != "") {
-		return Result{}, fmt.Errorf("before cannot be combined with paths, symbols, relation or direction")
+		return GraphResult{}, fmt.Errorf("before cannot be combined with paths, symbols, relation or direction")
 	}
-	if q.Before == "" && strings.TrimSpace(q.Question) == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
-		return Result{}, fmt.Errorf("question, path or symbol is required")
-	}
-	if q.Ref != "" && q.Revision != "" {
-		return Result{}, fmt.Errorf("ref and revision cannot be combined")
-	}
-	if q.Worktree && (q.Ref != "" || q.Revision != "") {
-		return Result{}, fmt.Errorf("worktree cannot be combined with ref or revision")
+	if q.Before == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 {
+		return GraphResult{}, fmt.Errorf("path or symbol is required")
 	}
 	if (q.Relation == "") != (q.Direction == "") {
-		return Result{}, fmt.Errorf("relation and direction must be provided together")
+		return GraphResult{}, fmt.Errorf("relation and direction must be provided together")
 	}
 	if q.Relation != "" {
 		switch q.Relation {
 		case "calls", "contains", "imports", "imports_via_reexport":
 		default:
-			return Result{}, fmt.Errorf("unknown relation %q", q.Relation)
+			return GraphResult{}, fmt.Errorf("unknown relation %q", q.Relation)
 		}
 		if q.Direction != "incoming" && q.Direction != "outgoing" {
-			return Result{}, fmt.Errorf("unknown direction %q", q.Direction)
+			return GraphResult{}, fmt.Errorf("unknown direction %q", q.Direction)
 		}
 	}
 
-	var target searchTarget
-	var err error
-	if q.Worktree {
-		var tree source.Worktree
-		tree, err = source.ScanWorktree(ctx, store.Repo, store.Selection)
-		target.tree = &tree
-		target.address, target.sha = tree.Address, tree.Head
-	} else if q.Ref != "" {
-		target.address, target.sha, err = source.ResolveRefSource(ctx, store.Repo, q.Ref)
-	} else {
-		target.sha, err = source.ResolveCommit(ctx, store.Repo, q.Revision)
-		target.address = source.Address{Kind: source.CommitAddress, Commit: target.sha}
-	}
+	target, err := resolveTarget(ctx, store, q.Revision, q.Ref, q.Worktree)
 	if err != nil {
-		return Result{}, err
+		return GraphResult{}, err
 	}
 	g, coverage := readGraph(store, target.sha)
-	result := Result{
+	result := GraphResult{
 		Graph: coverage,
 		Hits:  []Hit{},
 	}
 	if q.Before != "" {
 		_, beforeSHA, err := source.ResolveCommitSource(ctx, store.Repo, q.Before)
 		if err != nil {
-			return Result{}, err
+			return GraphResult{}, err
 		}
 		changes, err := source.Compare(ctx, store.Repo, store.Selection, beforeSHA, target.sha, target.tree)
 		if err != nil {
-			return Result{}, err
+			return GraphResult{}, err
 		}
 		before, beforeCoverage := g, coverage
 		if beforeSHA != target.sha {
@@ -85,55 +104,20 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		left, right := impactCandidates(changes, before, g, beforeSHA, target.sha)
 		excludeShown(left, q.BeforeShown)
 		excludeShown(right, q.Shown)
-		if q.Local {
-			result.Semantic = Coverage{Status: "unavailable", Reason: "local"}
-		} else if strings.TrimSpace(q.Question) == "" {
-			result.Semantic = Coverage{Status: "unavailable", Reason: "no_question"}
-		} else {
-			result.Semantic, err = semanticCandidates(ctx, q, q.Question, store, target, right, g, &result.Usage)
-			if err != nil {
-				return Result{}, usageError(err, result.Usage)
-			}
-			excludeShownAddresses(right, q.Shown)
-		}
-		var words []questionWord
-		if strings.TrimSpace(q.Question) != "" {
-			words = questionWords(q.Question, before, g)
-		}
-		result.Hits = firstScreen(left, right, q.Worktree, words, false)
+		result.Hits = firstScreen(left, right, q.Worktree)
 		return result, nil
 	}
 	groups := make(map[End]*candidate)
-	semanticQuestion := q.Question
-	var words []questionWord
-	var mentionNames map[string]bool
-	if target.tree != nil && len(target.tree.Paths) > 0 && len(q.Paths) == 0 && len(q.Symbols) == 0 && q.Relation == "" {
-		mentionNames = questionNames(q.Question, g)
-	}
 	if g != nil {
 		if target.tree != nil && len(target.tree.Paths) > 0 {
 			g.ExcludePaths(target.tree.Paths)
 			result.Graph.Status = "stale"
 			result.Graph.Reason = "worktree_changes"
 		}
-		groups, semanticQuestion, words = graphCandidates(q, target.sha, g)
-		if q.Relation != "" || len(q.Paths) > 0 || len(q.Symbols) > 0 {
-			words = nil
-		}
-	}
-	if len(mentionNames) > 0 {
-		changes, err := source.Compare(ctx, store.Repo, store.Selection, target.sha, target.sha, target.tree)
-		if err != nil {
-			return Result{}, err
-		}
-		addMentionCandidates(groups, target.sha, changes, mentionNames)
-	}
-	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g, &result.Usage)
-	if err != nil {
-		return Result{}, usageError(err, result.Usage)
+		groups = graphCandidates(q, target.sha, g)
 	}
 	excludeShownAddresses(groups, q.Shown)
-	result.Hits = firstScreen(nil, groups, q.Worktree, words, phraseQuestion(q) && !q.Local)
+	result.Hits = firstScreen(nil, groups, q.Worktree)
 	return result, nil
 }
 
@@ -142,31 +126,6 @@ func usageError(err error, usage *Usage) error {
 		return fmt.Errorf("embedding_tokens=%d rerank_tokens=%d: %w", usage.EmbeddingTokens, usage.RerankTokens, err)
 	}
 	return err
-}
-
-func questionNames(question string, g *graph.Graph) map[string]bool {
-	names := make(map[string]bool)
-	text := strings.TrimSpace(question)
-	parts := nameWords(text)
-	if len(parts) == 1 && parts[0] == text {
-		first, _ := utf8.DecodeRuneInString(text)
-		if unicode.IsLetter(first) || first == '_' || first == '$' {
-			names[strings.ToLower(text)] = true
-		}
-		return names
-	}
-	if g != nil {
-		words := questionWords(question, g)
-		for i := range words {
-			words[i].short = ""
-		}
-		for _, node := range g.Nodes {
-			if exactName(node.Name, words) {
-				names[strings.ToLower(node.Name)] = true
-			}
-		}
-	}
-	return names
 }
 
 func readGraph(store index.Store, sha string) (*graph.Graph, Coverage) {
@@ -210,37 +169,14 @@ func excludeShownAddresses(groups map[End]*candidate, shown source.ShownLines) {
 	}
 }
 
-func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, string, []questionWord) {
-	words := questionWords(q.Question, g)
+func graphCandidates(q GraphQuery, sha string, g *graph.Graph) map[End]*candidate {
 	anchors := make(map[int]int)
-	exact := make(map[int]bool)
 	for i, n := range g.Nodes {
-		if rank := match(n, q, words); rank > 0 {
-			anchors[i] = rank
-			if q.Relation == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 && exactName(n.Name, words) {
-				exact[i] = true
-			}
+		if (len(q.Paths) == 0 || has(q.Paths, n.File)) && (len(q.Symbols) == 0 || has(q.Symbols, n.Name)) {
+			anchors[i] = 1
 		}
 	}
 	groups := make(map[End]*candidate)
-	var names []string
-	if len(exact) > 0 {
-		for _, e := range g.Edges {
-			if e.Kind != "calls" {
-				continue
-			}
-			if exact[e.From] && !q.Local && !phraseQuestion(q) {
-				names = append(names, g.Nodes[e.To].Name)
-			}
-			if exact[e.To] {
-				addGraphEdge(groups, sha, g, e, e.From, 0)
-				if !q.Local && !phraseQuestion(q) {
-					names = append(names, g.Nodes[e.From].Name)
-				}
-			}
-		}
-	}
-	semanticQuestion := expandQuestion(q.Question, words, names)
 	if q.Relation == "" {
 		for i, rank := range anchors {
 			n := g.Nodes[i]
@@ -279,12 +215,7 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			}
 		}
 	}
-	return groups, semanticQuestion, words
-}
-
-func phraseQuestion(q Query) bool {
-	return q.Before == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 &&
-		q.Relation == "" && q.Direction == "" && len(strings.Fields(q.Question)) >= 2
+	return groups
 }
 
 func addCandidate(groups map[End]*candidate, sha string, end End, endLine, rank int, reason Reason) {
@@ -308,96 +239,8 @@ func graphEdgeReason(g *graph.Graph, e graph.Edge) Reason {
 	return Reason{Source: "graph", Kind: e.Kind, From: &from, To: &to, CallLine: e.CallLine}
 }
 
-func expandQuestion(question string, words []questionWord, names []string) string {
-	sort.Strings(names)
-	seen := make(map[string]bool)
-	for _, name := range names {
-		key := strings.ToLower(name)
-		if name == "" || seen[key] || exactName(name, words) {
-			continue
-		}
-		seen[key] = true
-		question += " " + name
-		if len(seen) == 6 {
-			break
-		}
-	}
-	return question
-}
-
 func address(n graph.Node) End {
 	return End{Path: n.File, Symbol: n.Name, Line: n.Line}
-}
-
-func match(n graph.Node, q Query, words []questionWord) int {
-	if len(q.Paths) > 0 && !has(q.Paths, n.File) || len(q.Symbols) > 0 && !has(q.Symbols, n.Name) {
-		return 0
-	}
-	if len(q.Paths) > 0 || len(q.Symbols) > 0 {
-		return 1
-	}
-	name, path := strings.ToLower(n.Name), strings.ToLower(n.File)
-	if exactName(n.Name, words) {
-		return 3
-	}
-	rank := 0
-	for _, word := range words {
-		if word.full == path && path != "" {
-			return 3
-		}
-		if utf8.RuneCountInString(word.full) >= 2 {
-			if name != "" && strings.Contains(name, word.full) {
-				rank = 2
-			} else if name == "" && strings.Contains(path, word.full) && rank < 1 {
-				rank = 1
-			}
-		}
-	}
-	return rank
-}
-
-func exactName(name string, words []questionWord) bool {
-	name = strings.ToLower(name)
-	if name == "" {
-		return false
-	}
-	for _, word := range words {
-		if word.full == name || word.short == name {
-			return true
-		}
-	}
-	return false
-}
-
-type questionWord struct {
-	full  string
-	short string
-}
-
-func questionWords(question string, graphs ...*graph.Graph) []questionWord {
-	files := make(map[string]bool)
-	for _, g := range graphs {
-		if g != nil {
-			for _, n := range g.Nodes {
-				files[strings.ToLower(path.Base(n.File))] = true
-			}
-		}
-	}
-	parts := strings.FieldsFunc(strings.ToLower(question), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '/' && r != '.'
-	})
-	words := make([]questionWord, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimRight(part, ".")
-		word := questionWord{full: part}
-		if !strings.Contains(part, "/") && !files[part] {
-			if dot := strings.LastIndex(part, "."); dot >= 0 {
-				word.short = part[dot+1:]
-			}
-		}
-		words = append(words, word)
-	}
-	return words
 }
 
 func has(values []string, value string) bool {
@@ -412,11 +255,10 @@ func has(values []string, value string) bool {
 type candidate struct {
 	hit     Hit
 	rank    int
-	score   float64
 	reasons []Reason
 }
 
-func firstScreen(before, after map[End]*candidate, worktree bool, words []questionWord, semanticFirst bool) []Hit {
+func firstScreen(before, after map[End]*candidate, worktree bool) []Hit {
 	type sidedCandidate struct {
 		*candidate
 		before bool
@@ -429,32 +271,10 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		c.hit.Worktree = worktree
 		candidates = append(candidates, sidedCandidate{candidate: c})
 	}
-	directCall := func(r Reason) bool {
-		return r.Kind == "calls" && r.To != nil && exactName(r.To.Symbol, words)
-	}
-	hasDirectCall := func(c sidedCandidate) bool {
-		for _, r := range c.reasons {
-			if directCall(r) {
-				return true
-			}
-		}
-		return false
-	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		if semanticFirst && a.score != b.score {
-			return a.score > b.score
-		}
 		if a.rank != b.rank {
 			return a.rank > b.rank
-		}
-		if before == nil {
-			if aDirect, bDirect := hasDirectCall(a), hasDirectCall(b); aDirect != bDirect {
-				return aDirect
-			}
-		}
-		if a.score != b.score {
-			return a.score > b.score
 		}
 		if a.hit.Path != b.hit.Path {
 			return a.hit.Path < b.hit.Path
@@ -469,11 +289,6 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 	}
 	for _, c := range candidates {
 		sort.Slice(c.reasons, func(i, j int) bool {
-			if before == nil {
-				if a, b := directCall(c.reasons[i]), directCall(c.reasons[j]); a != b {
-					return a
-				}
-			}
 			a := changedCall(c.reasons[i])
 			b := changedCall(c.reasons[j])
 			if a != b {
@@ -485,13 +300,11 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 
 	selected := []Hit{}
 	indices := []int{}
-	mentions := 0
 	add := func(i int, reason Reason) bool {
 		pos := sort.SearchInts(indices, i)
 		newHit := pos == len(indices) || indices[pos] != i
-		mention := reason.Source == "patch" && reason.Kind == "mention"
 		if newHit {
-			if len(selected) == 6 || mention && mentions == 2 {
+			if len(selected) == 6 {
 				return false
 			}
 			indices = append(indices, 0)
@@ -518,9 +331,6 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 			}
 			return false
 		}
-		if newHit && mention {
-			mentions++
-		}
 		return true
 	}
 
@@ -534,39 +344,20 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		}
 		return false
 	}
-	if before == nil {
-		reserve(func(c sidedCandidate, r Reason) bool {
-			return c.rank == 3 && (r.Kind == "definition" || r.Kind == "file")
-		})
-		_ = reserve(func(_ sidedCandidate, r Reason) bool { return directCall(r) }) ||
-			reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "calls" })
-		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
-		reserve(func(_ sidedCandidate, r Reason) bool { return r.Source == "patch" && r.Kind == "mention" })
-	} else {
-		matchesCall := func(r Reason) bool {
-			return r.From != nil && exactName(r.From.Symbol, words) ||
-				r.To != nil && exactName(r.To.Symbol, words)
-		}
+	if before != nil {
 		var calls [2]bool
 		for i, side := range []bool{true, false} {
 			calls[i] = reserve(func(c sidedCandidate, r Reason) bool {
-				return c.before == side && changedCall(r) && matchesCall(r)
-			}) || reserve(func(c sidedCandidate, r Reason) bool {
 				return c.before == side && changedCall(r)
 			})
 		}
 		for i, side := range []bool{true, false} {
 			if !calls[i] {
-				_ = reserve(func(c sidedCandidate, r Reason) bool {
-					return c.before == side && r.Kind == "calls" && matchesCall(r)
-				}) || reserve(func(c sidedCandidate, r Reason) bool {
+				reserve(func(c sidedCandidate, r Reason) bool {
 					return c.before == side && r.Kind == "calls"
 				})
 			}
 		}
-		reserve(func(c sidedCandidate, r Reason) bool {
-			return !c.before && r.Source == "patch" && r.Kind == "name" && exactName(c.hit.Symbol, words)
-		})
 		onlyGit := true
 		for _, c := range candidates {
 			for _, r := range c.reasons {
@@ -582,7 +373,6 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 		} else {
 			reserve(func(_ sidedCandidate, r Reason) bool { return r.Source == "git" })
 		}
-		reserve(func(_ sidedCandidate, r Reason) bool { return r.Kind == "similarity" })
 	}
 	for i, c := range candidates {
 		if len(selected) == 6 {

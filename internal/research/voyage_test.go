@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,6 +23,8 @@ func (f voyageTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func TestSearchVoyage(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
@@ -82,7 +85,7 @@ func TestSearchVoyage(t *testing.T) {
 		case "/v1/embeddings":
 			stages = append(stages, body.InputType)
 			if body.InputType == "query" {
-				if len(body.Input) != 1 || body.Input[0] != "quantum nebula" {
+				if len(body.Input) != 1 || body.Input[0] != "orchard harvest" {
 					t.Fatalf("query input: %v", body.Input)
 				}
 				if mode == "timeout" {
@@ -105,7 +108,7 @@ func TestSearchVoyage(t *testing.T) {
 			}
 		case "/v1/rerank":
 			stages = append(stages, "rerank")
-			if len(body.Documents) != 8 || body.TopK != 6 || !strings.HasSuffix(body.Query, "Query: quantum nebula") || !strings.Contains(body.Documents[7], "doc7.md") {
+			if len(body.Documents) != 8 || body.TopK != 6 || !strings.HasSuffix(body.Query, "Query: orchard harvest") || !strings.Contains(body.Documents[7], "doc7.md") {
 				t.Fatalf("rerank request: %+v", body)
 			}
 			if mode == "cancel" {
@@ -123,8 +126,8 @@ func TestSearchVoyage(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
 	})
 	t.Cleanup(func() { http.DefaultTransport = old })
-	q := Query{Question: "quantum nebula"}
-	missing, err := Search(ctx, q, store)
+	q := VectorQuery{Question: "orchard harvest"}
+	missing, err := Vector(ctx, q, store)
 	if err != nil || missing.Semantic.Status != "unavailable" || missing.Usage != nil || len(stages) != 0 {
 		t.Fatalf("missing index: %+v, %v, %v", missing, err, stages)
 	}
@@ -132,24 +135,53 @@ func TestSearchVoyage(t *testing.T) {
 	if err != nil || build.EmbeddingTokens != 17 {
 		t.Fatalf("prepare: %+v, %v", build, err)
 	}
-	result, err := Search(ctx, q, store)
+	cbm := filepath.Join(root, "cbm")
+	script := `#!/bin/sh
+case "$3" in
+  index_repository) printf '%s\n' '{"project":"fixture"}' ;;
+  query_graph)
+    case "$*" in
+      *DEFINES*) printf '%s\n' '{"rows":[["doc0.md","Orchard","1","Function","1"]],"has_more":false}' ;;
+      *"MATCH (f:File)"*) printf '%s\n' '{"rows":[["doc0.md"]],"has_more":false}' ;;
+      *) printf '%s\n' '{"rows":[],"has_more":false}' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Build(ctx, "", cbm); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Vector(ctx, q, store)
 	if err != nil || result.Semantic.Status != "exact" || result.Usage == nil || *result.Usage != (Usage{11, 23}) || len(result.Hits) != 6 || result.Hits[0].Path != "doc7.md" {
 		t.Fatalf("search: %+v, %v", result, err)
 	}
 	if strings.Join(stages, ",") != "document,query,rerank" {
 		t.Fatalf("stages: %v", stages)
 	}
-	nav, err := Search(ctx, Query{Question: q.Question, Paths: []string{"doc0.md"}}, store)
-	if err != nil || nav.Semantic.Reason != "explicit_navigation" || nav.Usage != nil || len(stages) != 3 {
+	var paths []string
+	for _, hit := range result.Hits {
+		paths = append(paths, hit.Path)
+		if !reflect.DeepEqual(hit.Reasons, []Reason{{Source: "semantic", Kind: "similarity"}}) {
+			t.Fatalf("non-semantic hit: %+v", hit)
+		}
+	}
+	if !reflect.DeepEqual(paths, []string{"doc7.md", "doc0.md", "doc1.md", "doc2.md", "doc3.md", "doc4.md"}) {
+		t.Fatalf("reranker order: %v", paths)
+	}
+	nav, err := Graph(ctx, GraphQuery{Symbols: []string{"Orchard"}}, store)
+	if err != nil || nav.Graph.Status != "exact" || len(nav.Hits) != 1 || nav.Hits[0].Symbol != "Orchard" || len(stages) != 3 {
 		t.Fatalf("navigation: %+v, %v, %v", nav, err, stages)
 	}
 	mode = "fail"
-	failed, err := Search(ctx, q, store)
+	failed, err := Vector(ctx, q, store)
 	if err != nil || failed.Semantic.Status != "unavailable" || !strings.Contains(failed.Semantic.Reason, "rerank") || failed.Usage == nil || *failed.Usage != (Usage{11, 0}) || len(failed.Hits) != 0 {
 		t.Fatalf("rerank failure: %+v, %v", failed, err)
 	}
 	mode = "timeout"
-	timed, err := Search(ctx, q, store)
+	timed, err := Vector(ctx, q, store)
 	if err != nil || timed.Semantic.Status != "unavailable" || !strings.Contains(timed.Semantic.Reason, "semantic query") || timed.Usage == nil || *timed.Usage != (Usage{}) {
 		t.Fatalf("transport timeout: %+v, %v", timed, err)
 	}
@@ -157,7 +189,7 @@ func TestSearchVoyage(t *testing.T) {
 	cancelCtx, cancelFunc := context.WithCancel(ctx)
 	cancel = cancelFunc
 	defer cancel()
-	_, err = Search(cancelCtx, q, store)
+	_, err = Vector(cancelCtx, q, store)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "embedding_tokens=11 rerank_tokens=0") {
 		t.Fatalf("cancel: %v", err)
 	}

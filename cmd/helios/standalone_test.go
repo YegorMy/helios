@@ -111,9 +111,9 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 			t.Errorf("MCP close: %v\n%s", err, &stderr)
 		}
 	}()
-	call := func(query research.Query) research.Result {
+	call := func(query research.GraphQuery) research.GraphResult {
 		t.Helper()
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: query})
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "graph_search", Arguments: query})
 		if err != nil {
 			t.Fatalf("MCP call: %v\n%s", err, &stderr)
 		}
@@ -124,15 +124,14 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var decoded research.Result
+		var decoded research.GraphResult
 		if err := json.Unmarshal(data, &decoded); err != nil {
 			t.Fatalf("MCP structured content %s: %v", data, err)
 		}
 		return decoded
 	}
-	definition := call(research.Query{Question: "Где определена Price?", Local: true})
-	if definition.Graph.Status != "exact" || definition.Graph.Revision != sha ||
-		definition.Semantic.Status != "unavailable" || definition.Semantic.Reason != "local" {
+	definition := call(research.GraphQuery{Symbols: []string{"Price"}})
+	if definition.Graph.Status != "exact" || definition.Graph.Revision != sha {
 		t.Fatalf("definition coverage: %+v", definition)
 	}
 	var price research.Hit
@@ -144,11 +143,10 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 	if price.Symbol == "" {
 		t.Fatalf("Price definition missing: %+v", definition)
 	}
-	query := research.Query{Paths: []string{price.Path}, Symbols: []string{price.Symbol}, Relation: "calls", Direction: "incoming", Local: true}
+	query := research.GraphQuery{Paths: []string{price.Path}, Symbols: []string{price.Symbol}, Relation: "calls", Direction: "incoming"}
 	neighbors := call(query)
-	want := research.Result{
-		Graph:    research.Coverage{Status: "exact", Revision: sha},
-		Semantic: research.Coverage{Status: "unavailable", Reason: "local"},
+	want := research.GraphResult{
+		Graph: research.Coverage{Status: "exact", Revision: sha},
 		Hits: []research.Hit{{
 			Path: "price.go", Symbol: "Total", Line: 5, Revision: sha,
 			Reasons: []research.Reason{{
@@ -165,7 +163,7 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := command("research", "--repo", repo)
+	cli := command("graph", "--repo", repo)
 	cli.Stdin = bytes.NewReader(input)
 	var cliStderr bytes.Buffer
 	cli.Stderr = &cliStderr
@@ -173,7 +171,7 @@ func TestStandaloneCLIAndMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("research: %v\n%s", err, &cliStderr)
 	}
-	var cliResult research.Result
+	var cliResult research.GraphResult
 	if err := json.Unmarshal(out, &cliResult); err != nil {
 		t.Fatalf("research output %q: %v", out, err)
 	}

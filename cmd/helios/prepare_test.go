@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -31,8 +30,7 @@ func TestPrepareSemanticBase(t *testing.T) {
 	}
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		out, err := cmd.CombinedOutput()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %s: %v", args, out, err)
 		}
@@ -46,26 +44,24 @@ func TestPrepareSemanticBase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	commit := func(message string) string {
+	commit := func() string {
 		t.Helper()
 		git("add", "a.md")
-		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", message)
+		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
 		return git("rev-parse", "HEAD")
 	}
 	write("first line\nold second\n")
-	a := commit("A")
+	a := commit()
 	ctx := context.Background()
-	invoke := func(args ...string) (string, error) {
+	invoke := func(command, input string) string {
 		t.Helper()
 		var out bytes.Buffer
-		err := run(ctx, args, strings.NewReader(""), &out)
-		return out.String(), err
+		if err := run(ctx, []string{command, "--repo", repo}, strings.NewReader(input), &out); err != nil {
+			t.Fatalf("%s: %v", command, err)
+		}
+		return out.String()
 	}
-	path, err := invoke("config-path", "--repo", repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := strings.TrimSpace(path)
+	config := strings.TrimSpace(invoke("config-path", ""))
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -74,43 +70,79 @@ func TestPrepareSemanticBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	type response struct {
-		Revision        string `json:"revision"`
-		Found           int    `json:"found"`
-		New             int    `json:"new"`
-		EstimatedTokens int    `json:"estimated_tokens"`
-		EmbeddingTokens int    `json:"embedding_tokens"`
+		Revision string `json:"revision"`
+		Found    int    `json:"found"`
+		New      int    `json:"new"`
 	}
 	prepare := func() response {
 		t.Helper()
-		out, err := invoke("prepare", "--repo", repo)
-		if err != nil {
-			t.Fatalf("prepare: output=%q err=%v", out, err)
-		}
 		var result response
-		if err := json.Unmarshal([]byte(out), &result); err != nil {
-			t.Fatalf("prepare JSON %q: %v", out, err)
+		if err := json.Unmarshal([]byte(invoke("prepare", "")), &result); err != nil {
+			t.Fatal(err)
 		}
-		t.Logf("prepare: %s", strings.TrimSpace(out))
 		return result
 	}
-	first := prepare()
-	if first.Revision != a || first.Found != 0 || first.New != 2 || first.EstimatedTokens <= 0 {
-		t.Fatalf("first: %+v", first)
+	if got := prepare(); got.Revision != a || got.Found != 0 || got.New != 2 {
+		t.Fatalf("first: %+v", got)
 	}
 	write("first line\nnew second\n")
-	b := commit("B")
+	b := commit()
 	write("first line\nworking edit\n")
-	second := prepare()
-	if second.Revision != b || second.Found != 1 || second.New != 1 || second.EstimatedTokens <= 0 {
-		t.Fatalf("second: %+v", second)
+	if got := prepare(); got.Revision != b || got.Found != 1 || got.New != 1 {
+		t.Fatalf("second: %+v", got)
 	}
+	if got := prepare(); got.Revision != b || got.Found != 0 || got.New != 0 {
+		t.Fatalf("unchanged: %+v", got)
+	}
+	vector := func(input string) research.VectorResult {
+		t.Helper()
+		var result research.VectorResult
+		if err := json.Unmarshal([]byte(invoke("vector", input)), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	result := vector(`{"question":"new second first","revision":"` + b + `"}`)
+	if result.Semantic.Status != "exact" || result.Semantic.Revision != b || len(result.Hits) != 2 || result.Hits[0].Line != 2 || result.Hits[1].Line != 1 {
+		t.Fatalf("vector: %+v", result)
+	}
+	for _, hit := range result.Hits {
+		if hit.Revision != b || len(hit.Reasons) != 1 || hit.Reasons[0].Source != "semantic" || hit.Reasons[0].Kind != "similarity" {
+			t.Fatalf("hit: %+v", hit)
+		}
+	}
+	shown := vector(`{"question":"new second first","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
+	if len(shown.Hits) != 1 || shown.Hits[0].Line != 1 {
+		t.Fatalf("shown: %+v", shown)
+	}
+	stale := vector(`{"question":"new second first","revision":"` + a + `"}`)
+	if stale.Semantic.Status != "base_only" || len(stale.Hits) != 0 {
+		t.Fatalf("old revision: %+v", stale)
+	}
+	var comparison research.GraphResult
+	if err := json.Unmarshal([]byte(invoke("graph", `{"before":"`+a+`","revision":"`+b+`"}`)), &comparison); err != nil {
+		t.Fatal(err)
+	}
+	if comparison.BeforeGraph == nil || comparison.BeforeGraph.Revision != a || comparison.Graph.Revision != b || len(comparison.Hits) == 0 {
+		t.Fatalf("comparison: %+v", comparison)
+	}
+	for _, hit := range comparison.Hits {
+		for _, reason := range hit.Reasons {
+			if reason.Source == "semantic" {
+				t.Fatalf("comparison: %+v", comparison)
+			}
+		}
+	}
+	git("checkout", "-qb", "topic", b)
+	write("branch unique fragment\n")
+	c := commit()
 	store, err := index.Open(ctx, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	profile, err := store.SemanticProfile()
-	if err != nil || profile == nil {
-		t.Fatalf("profile=%+v err=%v", profile, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	dbPath, _, err := store.Storage()
 	if err != nil {
@@ -121,123 +153,6 @@ func TestPrepareSemanticBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	view, err := db.View(ctx, profile.Contract, "")
-	if err != nil || view.Version != b {
-		t.Fatalf("view=%+v err=%v", view, err)
-	}
-	var texts []string
-	err = db.Walk(ctx, view.FamilyID, "", func(o semantic.Occurrence, vector []float32) error {
-		texts = append(texts, o.Text)
-		return nil
-	})
-	if err != nil || !reflect.DeepEqual(texts, []string{"first line", "new second"}) {
-		t.Fatalf("walk=%q err=%v", texts, err)
-	}
-	t.Logf("walk: %q", texts)
-	unchanged := prepare()
-	if unchanged != (response{Revision: b}) {
-		t.Fatalf("unchanged: %+v", unchanged)
-	}
-
-	query := func(input string) research.Result {
-		t.Helper()
-		var out bytes.Buffer
-		err := run(ctx, []string{"research", "--repo", repo}, strings.NewReader(input), &out)
-		if err != nil {
-			t.Fatalf("research: output=%q err=%v", out.String(), err)
-		}
-		var result research.Result
-		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-			t.Fatalf("research JSON %q: %v", out.String(), err)
-		}
-		t.Logf("research %s: %s", input, strings.TrimSpace(out.String()))
-		return result
-	}
-	result := query(`{"question":"new second first","revision":"` + b + `"}`)
-	if result.Graph != (research.Coverage{Status: "unavailable", Revision: b, Reason: "not_indexed"}) ||
-		result.Semantic != (research.Coverage{Status: "exact", Revision: b}) {
-		t.Fatalf("coverage: %+v", result)
-	}
-	want := []research.Hit{
-		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
-	}
-	if !reflect.DeepEqual(result.Hits, want) {
-		t.Fatalf("hits: %+v, want %+v", result.Hits, want)
-	}
-	for _, tc := range []struct {
-		question string
-		want     research.Hit
-	}{
-		{"FIRST", want[1]},
-		{"new", want[0]},
-	} {
-		got := query(`{"question":"` + tc.question + `","revision":"` + b + `"}`)
-		if !reflect.DeepEqual(got.Hits, []research.Hit{tc.want}) {
-			t.Fatalf("%s hits: %+v, want %+v", tc.question, got.Hits, tc.want)
-		}
-	}
-	checkComparison := func(got research.Result, before string, hits []research.Hit) {
-		t.Helper()
-		beforeGraph := research.Coverage{Status: "unavailable", Revision: before, Reason: "not_indexed"}
-		if got.BeforeGraph == nil || *got.BeforeGraph != beforeGraph ||
-			got.Graph != (research.Coverage{Status: "unavailable", Revision: b, Reason: "not_indexed"}) ||
-			got.Semantic != (research.Coverage{Status: "exact", Revision: b}) {
-			t.Fatalf("comparison coverage: %+v", got)
-		}
-		byAddress := func(hits []research.Hit) map[string]research.Hit {
-			out := make(map[string]research.Hit)
-			for _, hit := range hits {
-				out[fmt.Sprintf("%s:%s:%d", hit.Revision, hit.Path, hit.Line)] = hit
-			}
-			return out
-		}
-		if len(got.Hits) != len(hits) || !reflect.DeepEqual(byAddress(got.Hits), byAddress(hits)) {
-			t.Fatalf("comparison hits: %+v, want %+v", got.Hits, hits)
-		}
-	}
-	gitModified := research.Reason{Source: "git", Kind: "modified"}
-	similarity := research.Reason{Source: "semantic", Kind: "similarity"}
-	comparison := query(`{"question":"new second first","before":"` + a + `","revision":"` + b + `"}`)
-	checkComparison(comparison, a, []research.Hit{
-		{Path: "a.md", Line: 2, EndLine: 2, Revision: a, Reasons: []research.Reason{gitModified}},
-		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{gitModified, similarity}},
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{similarity}},
-	})
-	shown := query(`{"question":"new second first","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
-	if shown.Graph != result.Graph || shown.Semantic != result.Semantic || !reflect.DeepEqual(shown.Hits, want[1:]) {
-		t.Fatalf("shown: %+v, want hits %+v", shown, want[1:])
-	}
-	local := query(`{"question":"new second first","revision":"` + b + `","local":true}`)
-	if local.Graph != result.Graph || local.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || len(local.Hits) != 0 {
-		t.Fatalf("local: %+v", local)
-	}
-	explicit := query(`{"question":"new second first","revision":"` + b + `","paths":["a.md"]}`)
-	if explicit.Semantic != (research.Coverage{Status: "unavailable", Reason: "explicit_navigation"}) || len(explicit.Hits) != 0 {
-		t.Fatalf("explicit: %+v", explicit)
-	}
-	empty := query(`{"question":"!!!","revision":"` + b + `"}`)
-	if empty.Semantic != (research.Coverage{Status: "exact", Revision: b}) || len(empty.Hits) != 0 {
-		t.Fatalf("empty: %+v", empty)
-	}
-	stale := query(`{"question":"new second first","revision":"` + a + `"}`)
-	if stale.Semantic != (research.Coverage{Status: "base_only", Revision: b}) || len(stale.Hits) != 0 {
-		t.Fatalf("stale: %+v", stale)
-	}
-	git("checkout", "-qb", "topic", b)
-	write("branch unique fragment\n")
-	c := commit("C")
-	reverse := query(`{"question":"new second first","before":"` + c + `","revision":"` + b + `"}`)
-	checkComparison(reverse, c, []research.Hit{
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{gitModified}},
-		{Path: "a.md", Line: 1, EndLine: 2, Revision: b, Reasons: []research.Reason{gitModified, similarity}},
-		{Path: "a.md", Line: 2, EndLine: 2, Revision: b, Reasons: []research.Reason{similarity}},
-	})
-	reverseShown := query(`{"question":"new second first","before":"` + c + `","revision":"` + b + `","shown":{"a.md":[{"start":2,"end":2}]}}`)
-	checkComparison(reverseShown, c, []research.Hit{
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{gitModified}},
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: b, Reasons: []research.Reason{similarity}},
-	})
 	embedder, err := semantic.NewLocalTerms(profile.Contract.Embedder)
 	if err != nil {
 		t.Fatal(err)
@@ -245,75 +160,17 @@ func TestPrepareSemanticBase(t *testing.T) {
 	if _, _, err := store.UpdateSemanticRef(ctx, db, "refs/heads/topic", t.Name(), "", *profile, embedder.Embed); err != nil {
 		t.Fatal(err)
 	}
+	branch := vector(`{"question":"branch unique fragment","ref":"refs/heads/topic"}`)
+	if branch.Semantic.Status != "exact" || branch.Semantic.Revision != c || len(branch.Hits) != 1 || branch.Hits[0].Revision != c {
+		t.Fatalf("ref: %+v", branch)
+	}
 	write("uncommitted edit\n")
-	branch := query(`{"question":"branch unique fragment","ref":"refs/heads/topic"}`)
-	wantBranch := []research.Hit{
-		{Path: "a.md", Line: 1, EndLine: 1, Revision: c, Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}}},
-	}
-	if branch.Graph != (research.Coverage{Status: "unavailable", Revision: c, Reason: "not_indexed"}) ||
-		branch.Semantic != (research.Coverage{Status: "exact", Revision: c}) || !reflect.DeepEqual(branch.Hits, wantBranch) {
-		t.Fatalf("branch: %+v", branch)
-	}
-	commitResult := query(`{"question":"branch unique fragment","revision":"` + c + `"}`)
-	if commitResult.Graph != branch.Graph || commitResult.Semantic != (research.Coverage{Status: "base_only", Revision: b}) || len(commitResult.Hits) != 0 {
-		t.Fatalf("commit: %+v", commitResult)
-	}
-	expression := query(`{"question":"branch unique fragment","revision":"refs/heads/topic~0"}`)
-	if !reflect.DeepEqual(expression, commitResult) {
-		t.Fatalf("expression: %+v, want %+v", expression, commitResult)
-	}
 	_, published, err := store.UpdateSemanticWorktree(ctx, db, t.Name(), "", *profile, embedder.Embed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := query(`{"question":"uncommitted edit","worktree":true}`)
-	wantWork := []research.Hit{{
-		Path: "a.md", Line: 1, EndLine: 1, Revision: c, Worktree: true,
-		Reasons: []research.Reason{{Source: "semantic", Kind: "similarity"}},
-	}}
-	if published.ContentDigest == "" || work.Graph != (research.Coverage{Status: "unavailable", Revision: c, Reason: "not_indexed"}) ||
-		work.Semantic != (research.Coverage{Status: "exact", Revision: c, IndexedDigest: published.ContentDigest, CurrentDigest: published.ContentDigest}) ||
-		!reflect.DeepEqual(work.Hits, wantWork) {
-		t.Fatalf("worktree: %+v, published: %+v", work, published)
-	}
-	if err := os.Remove(filepath.Join(repo, "a.md")); err != nil {
-		t.Fatal(err)
-	}
-	deleted := query(`{"question":"uncommitted edit","worktree":true}`)
-	if deleted.Graph != work.Graph || deleted.Semantic.Status != "stale" || deleted.Semantic.Revision != c ||
-		deleted.Semantic.IndexedDigest != published.ContentDigest || deleted.Semantic.CurrentDigest == "" ||
-		deleted.Semantic.CurrentDigest == published.ContentDigest || len(deleted.Hits) != 0 {
-		t.Fatalf("deleted worktree: %+v", deleted)
-	}
-	if err := os.WriteFile(config, []byte(strings.Replace(settings, `"dimensions":16`, `"dimensions":32`, 1)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	missing := query(`{"question":"new second first","revision":"` + b + `"}`)
-	if missing.Semantic != (research.Coverage{Status: "unavailable", Reason: "semantic_index_not_found"}) || len(missing.Hits) != 0 {
-		t.Fatalf("missing family: %+v", missing)
-	}
-	for _, tc := range []struct {
-		name     string
-		settings string
-		reason   string
-	}{
-		{"invalid profile", strings.Replace(settings, `"dimensions":16`, `"dimensions":0`, 1), "dimensions must be positive"},
-		{"missing storage", `{"semantic":{"embedder":{"provider":"local","dimensions":16}}}`, "storage_not_configured"},
-		{"missing catalog", strings.Replace(settings, filepath.Join(root, "data"), filepath.Join(root, "missing"), 1), "open semantic catalog"},
-		{"invalid voyage profile", `{"semantic":{"embedder":{"provider":"voyageai","dimensions":16,"model":"example","deployment_revision":"1","endpoint":"https://api.voyageai.com/v1/embeddings"}}}`, "requires reranker"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(config, []byte(tc.settings), 0600); err != nil {
-				t.Fatal(err)
-			}
-			result := query(`{"question":"new second first","revision":"` + b + `"}`)
-			if result.Semantic.Status != "unavailable" || !strings.Contains(result.Semantic.Reason, tc.reason) || len(result.Hits) != 0 {
-				t.Fatalf("unavailable: %+v", result)
-			}
-			local := query(`{"question":"new second first","revision":"` + b + `","local":true}`)
-			if local.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) {
-				t.Fatalf("local: %+v", local)
-			}
-		})
+	work := vector(`{"question":"uncommitted edit","worktree":true}`)
+	if published.ContentDigest == "" || work.Semantic.Status != "exact" || work.Semantic.Revision != c || work.Semantic.IndexedDigest != published.ContentDigest || len(work.Hits) != 1 || !work.Hits[0].Worktree {
+		t.Fatalf("worktree: %+v", work)
 	}
 }

@@ -25,16 +25,19 @@ const usage = `Usage:
   helios index --repo DIR --cbm PATH [--revision REV]
   helios prepare --repo DIR [--code-chunk PATH]
   helios watch --repo DIR --cbm PATH --worktree DIR [--worktree DIR ...] [--code-chunk PATH]
-  helios research --repo DIR
+  helios vector --repo DIR
+  helios graph --repo DIR
   helios mcp --repo DIR
 
 config-path prints the location of this project's optional JSON settings.
 Cleanup prints a plan. Only --execute applies it.
 
-Index a Git commit (default: HEAD). Research reads a JSON query from stdin.
+Index a Git commit (default: HEAD). Vector and graph read one JSON object from stdin. Neither builds an index.
+  vector: find behavior with {"question":"Where is the total price calculated?"}. VoyageAI reranks matches and may incur charges.
+  graph: find definitions with {"symbols":["Price"]}. Add "relation":"calls","direction":"incoming" for callers or "outgoing" for callees. No models.
 Prepare the semantic base at base_ref using the configured embedder. For code, pass the supplied code-chunk index.mjs.
 Watch the configured base and selected worktrees until interrupted. Prints JSON lines.
-MCP serves research_code over stdio. Neither search command builds an index.
+MCP serves vector_search and graph_search over stdio.
 `
 
 func main() {
@@ -53,7 +56,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "config-path" && command != "cleanup" && command != "index" && command != "prepare" && command != "watch" && command != "research" && command != "mcp" {
+	if command != "config-path" && command != "cleanup" && command != "index" && command != "prepare" && command != "watch" && command != "vector" && command != "graph" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -172,13 +175,23 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			EmbeddingTokens int    `json:"embedding_tokens"`
 		}{build.Version, build.Found, build.New, build.EstimatedTokens, build.EmbeddingTokens})
 	}
-	search := func(ctx context.Context, query research.Query) (research.Result, error) {
-		return research.Search(ctx, query, store)
+	vector := func(ctx context.Context, query research.VectorQuery) (research.VectorResult, error) {
+		return research.Vector(ctx, query, store)
+	}
+	graph := func(ctx context.Context, query research.GraphQuery) (research.GraphResult, error) {
+		return research.Graph(ctx, query, store)
 	}
 	if command == "mcp" {
-		return mcpserver.New(search).Run(ctx, &mcp.StdioTransport{})
+		return mcpserver.New(vector, graph).Run(ctx, &mcp.StdioTransport{})
 	}
-	var query research.Query
+	if command == "vector" {
+		return runQuery(ctx, in, out, vector)
+	}
+	return runQuery(ctx, in, out, graph)
+}
+
+func runQuery[Q, R any](ctx context.Context, in io.Reader, out io.Writer, search func(context.Context, Q) (R, error)) error {
+	var query Q
 	decoder := json.NewDecoder(in)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&query); err != nil {
