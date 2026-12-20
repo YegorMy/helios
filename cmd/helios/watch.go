@@ -42,8 +42,9 @@ type watchStatus struct {
 
 type watchLine struct {
 	watchStatus
-	Published []watchPublication `json:"published,omitempty"`
-	Removed   []string           `json:"removed,omitempty"`
+	EmbeddingTokens int                `json:"embedding_tokens,omitempty"`
+	Published       []watchPublication `json:"published,omitempty"`
+	Removed         []string           `json:"removed,omitempty"`
 }
 
 func watchOutput(out io.Writer) func(index.ObservationResult) error {
@@ -71,11 +72,11 @@ func watchOutput(out io.Writer) func(index.ObservationResult) error {
 		for _, e := range result.Group.Errors {
 			status.Errors = append(status.Errors, watchError{e.Root, e.Operation, e.Err.Error()})
 		}
-		line := watchLine{watchStatus: status, Removed: result.Group.Removed}
+		line := watchLine{watchStatus: status, Removed: result.Group.Removed, EmbeddingTokens: result.EmbeddingTokens}
 		for _, p := range result.Group.Publications {
 			line.Published = append(line.Published, watchPublication{p.Address.Root, p.Address.Ref, p.Build.Version, p.Build.ContentDigest})
 		}
-		if previous != nil && reflect.DeepEqual(*previous, status) && len(line.Published) == 0 && len(line.Removed) == 0 {
+		if previous != nil && reflect.DeepEqual(*previous, status) && len(line.Published) == 0 && len(line.Removed) == 0 && line.EmbeddingTokens == 0 {
 			return nil
 		}
 		if err := encoder.Encode(line); err != nil {

@@ -20,6 +20,8 @@ type WorktreeGroup struct {
 	embed       EmbedFunc
 	watches     []*WorktreeWatch
 	maintenance bool
+	session     *embeddingSession
+	block       func(error) error
 }
 
 type GroupError struct {
@@ -108,8 +110,16 @@ func (g *WorktreeGroup) run(ctx context.Context, now time.Time, stop, update boo
 			continue
 		}
 		if update {
+			attempts := 0
+			if g.session != nil {
+				attempts = g.session.attempts
+			}
 			publication, err := watch.Step(ctx, now)
 			if err != nil {
+				if g.session != nil && g.session.attempts > attempts {
+					err = g.block(err)
+					update = false
+				}
 				result.Errors = append(result.Errors, GroupError{Root: root, Operation: "step", Err: err})
 			} else if publication != nil {
 				result.Publications = append(result.Publications, *publication)
