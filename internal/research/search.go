@@ -90,9 +90,9 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		} else if strings.TrimSpace(q.Question) == "" {
 			result.Semantic = Coverage{Status: "unavailable", Reason: "no_question"}
 		} else {
-			result.Semantic, err = semanticCandidates(ctx, q, q.Question, store, target, right, g)
+			result.Semantic, err = semanticCandidates(ctx, q, q.Question, store, target, right, g, &result.Usage)
 			if err != nil {
-				return Result{}, err
+				return Result{}, usageError(err, result.Usage)
 			}
 			excludeShownAddresses(right, q.Shown)
 		}
@@ -128,13 +128,20 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		}
 		addMentionCandidates(groups, target.sha, changes, mentionNames)
 	}
-	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g)
+	result.Semantic, err = semanticCandidates(ctx, q, semanticQuestion, store, target, groups, g, &result.Usage)
 	if err != nil {
-		return Result{}, err
+		return Result{}, usageError(err, result.Usage)
 	}
 	excludeShownAddresses(groups, q.Shown)
 	result.Hits = firstScreen(nil, groups, q.Worktree, words, phraseQuestion(q) && !q.Local)
 	return result, nil
+}
+
+func usageError(err error, usage *Usage) error {
+	if usage != nil {
+		return fmt.Errorf("embedding_tokens=%d rerank_tokens=%d: %w", usage.EmbeddingTokens, usage.RerankTokens, err)
+	}
+	return err
 }
 
 func questionNames(question string, g *graph.Graph) map[string]bool {
