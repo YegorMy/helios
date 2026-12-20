@@ -3,11 +3,12 @@ package research
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/YegorMy/helios/internal/catalog"
-	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/semantic"
 	"github.com/YegorMy/helios/internal/source"
@@ -19,15 +20,12 @@ type searchTarget struct {
 	tree    *source.Worktree
 }
 
-func semanticCandidates(ctx context.Context, q Query, question string, store index.Store, target searchTarget, groups map[End]*candidate, g *graph.Graph, usage **Usage) (Coverage, error) {
+func semanticCandidates(ctx context.Context, q VectorQuery, store index.Store, target searchTarget, hits *[]Hit, usage **Usage) (Coverage, error) {
 	unavailable := func(reason string) (Coverage, error) {
 		if err := ctx.Err(); err != nil {
 			return Coverage{}, err
 		}
 		return Coverage{Status: "unavailable", Reason: reason}, nil
-	}
-	if q.Local {
-		return unavailable("local")
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil {
@@ -35,9 +33,6 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 	}
 	if profile == nil {
 		return unavailable("not_configured")
-	}
-	if q.Relation != "" || len(q.Paths) != 0 || len(q.Symbols) != 0 {
-		return unavailable("explicit_navigation")
 	}
 	var client *semantic.VoyageClient
 	if profile.Contract.Embedder.Protocol == "voyage-embeddings-v1" || profile.Reranker != nil {
@@ -81,10 +76,10 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		}
 		request.Query = func(ctx context.Context) ([]float32, error) {
 			var vector []float32
-			vector, queryErr = embedder.Query(ctx, question)
+			vector, queryErr = embedder.Query(ctx, q.Question)
 			return vector, queryErr
 		}
-		request.Filter = embedder.MatchWords(question)
+		request.Filter = embedder.MatchWords(q.Question)
 	}
 	var coverage Coverage
 	var matches []semantic.Match
@@ -114,67 +109,22 @@ func semanticCandidates(ctx context.Context, q Query, question string, store ind
 		if err != nil {
 			return unavailable(err.Error())
 		}
-		for i := range matches {
-			matches[i].Score = float64(len(matches) - i)
+	}
+	for _, match := range matches {
+		o := match.Occurrence
+		hit := Hit{Path: o.Path, Line: o.StartLine, EndLine: o.EndLine, Revision: target.sha, Worktree: target.tree != nil, Reasons: []Reason{{Source: "semantic", Kind: "similarity"}}}
+		*hits = append(*hits, hit)
+		data, _ := json.Marshal(*hits)
+		if utf8.RuneCount(data) > 3000 {
+			*hits = (*hits)[:len(*hits)-1]
+			continue
+		}
+		if len(*hits) == 6 {
+			break
 		}
 	}
-	addSemanticMatches(groups, target.sha, matches, g)
 	if err := ctx.Err(); err != nil {
 		return Coverage{}, err
 	}
 	return coverage, nil
-}
-
-func addSemanticMatches(groups map[End]*candidate, sha string, matches []semantic.Match, g *graph.Graph) {
-	for _, match := range matches {
-		o := match.Occurrence
-		end := End{Path: o.Path, Line: o.StartLine}
-		c := groups[end]
-		if c == nil {
-			c = &candidate{hit: Hit{Path: o.Path, Line: o.StartLine, Revision: sha}}
-			groups[end] = c
-		}
-		if match.Score > c.score {
-			c.score = match.Score
-			gitRange := false
-			for _, reason := range c.reasons {
-				if reason.Source == "git" {
-					gitRange = true
-					break
-				}
-			}
-			if !gitRange {
-				c.hit.EndLine = o.EndLine
-			}
-		}
-		c.reasons = append(c.reasons, Reason{Source: "semantic", Kind: "similarity"})
-	}
-	if g == nil || len(matches) == 0 {
-		return
-	}
-	anchors := make(map[int]bool)
-	for i, node := range g.Nodes {
-		for _, match := range matches {
-			o := match.Occurrence
-			if node.File == o.Path && (node.Type == "file" || node.Line >= o.StartLine && node.Line <= o.EndLine) {
-				anchors[i] = true
-				break
-			}
-		}
-	}
-edges:
-	for _, edge := range g.Edges {
-		if edge.Kind == "calls" && anchors[edge.To] {
-			reason := graphEdgeReason(g, edge)
-			if c := groups[*reason.From]; c != nil {
-				for _, existing := range c.reasons {
-					if existing.Source == "graph" && existing.Kind == "calls" &&
-						*existing.From == *reason.From && *existing.To == *reason.To && existing.CallLine == reason.CallLine {
-						continue edges
-					}
-				}
-			}
-			addCandidate(groups, sha, *reason.From, 0, 0, reason)
-		}
-	}
 }

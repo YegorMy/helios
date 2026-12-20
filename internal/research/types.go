@@ -2,8 +2,15 @@ package research
 
 import "github.com/YegorMy/helios/internal/source"
 
-type Query struct {
-	Question    string            `json:"question,omitempty"`
+type VectorQuery struct {
+	Question string            `json:"question"`
+	Revision string            `json:"revision,omitempty"`
+	Ref      string            `json:"ref,omitempty"`
+	Worktree bool              `json:"worktree,omitempty"`
+	Shown    source.ShownLines `json:"shown,omitempty"`
+}
+
+type GraphQuery struct {
 	Before      string            `json:"before,omitempty"`
 	BeforeShown source.ShownLines `json:"before_shown,omitempty"`
 	Revision    string            `json:"revision,omitempty"`
@@ -13,16 +20,19 @@ type Query struct {
 	Symbols     []string          `json:"symbols,omitempty"`
 	Relation    string            `json:"relation,omitempty"`
 	Direction   string            `json:"direction,omitempty"`
-	Local       bool              `json:"local,omitempty"`
 	Shown       source.ShownLines `json:"shown,omitempty"`
 }
 
-type Result struct {
+type GraphResult struct {
 	BeforeGraph *Coverage `json:"before_graph,omitempty"`
 	Graph       Coverage  `json:"graph"`
-	Semantic    Coverage  `json:"semantic"`
-	Usage       *Usage    `json:"usage,omitempty"`
 	Hits        []Hit     `json:"hits"`
+}
+
+type VectorResult struct {
+	Semantic Coverage `json:"semantic"`
+	Usage    *Usage   `json:"usage,omitempty"`
+	Hits     []Hit    `json:"hits"`
 }
 
 type Usage struct {

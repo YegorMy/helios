@@ -7,15 +7,28 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func New(search func(context.Context, research.Query) (research.Result, error)) *mcp.Server {
+func New(vector func(context.Context, research.VectorQuery) (research.VectorResult, error), graph func(context.Context, research.GraphQuery) (research.GraphResult, error)) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "helios", Version: "0.1.0"}, nil)
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "research_code",
-		Description: "Find code by behavior with question. For known names use symbols or repo-relative paths (arrays). Callers: {\"symbols\":[\"Foo\"],\"relation\":\"calls\",\"direction\":\"incoming\"}; outgoing for callees. Other relation values: imports, imports_via_reexport, contains. Choose revision (default HEAD), full ref or worktree=true (read disk). Compare: before=full SHA, optional question, no navigation. shown/before_shown skip seen lines (1-based, inclusive). local=true disables semantics.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, query research.Query) (*mcp.CallToolResult, research.Result, error) {
-		result, err := search(ctx, query)
+		Name:        "vector_search",
+		Description: "Find code by behavior when you don't know the name. Pass question, e.g. {\"question\":\"Where is the total price calculated?\"}. Returns similar code ranges, not callers. VoyageAI embeds the question and reranks candidates; network charges may apply. Read the matching code. Use graph_search only if you need links. Default HEAD; choose revision, full ref or worktree=true. shown skips seen lines (1-based, inclusive).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, query research.VectorQuery) (*mcp.CallToolResult, research.VectorResult, error) {
+		result, err := vector(ctx, query)
 		if err != nil {
-			return nil, research.Result{}, err
+			return nil, research.VectorResult{}, err
+		}
+		if result.Hits == nil {
+			result.Hits = []research.Hit{}
+		}
+		return nil, result, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "graph_search",
+		Description: "Find definitions by exact symbols or repo-relative paths (arrays), or follow one edge without models. Who calls Price? {\"symbols\":[\"Price\"],\"relation\":\"calls\",\"direction\":\"incoming\"}. What does Total call? {\"symbols\":[\"Total\"],\"relation\":\"calls\",\"direction\":\"outgoing\"}. Also imports, imports_via_reexport, contains. Default HEAD; choose revision, full ref or worktree=true. To compare instead, pass before (full SHA) without navigation. shown/before_shown skip seen lines (1-based, inclusive).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, query research.GraphQuery) (*mcp.CallToolResult, research.GraphResult, error) {
+		result, err := graph(ctx, query)
+		if err != nil {
+			return nil, research.GraphResult{}, err
 		}
 		if result.Hits == nil {
 			result.Hits = []research.Hit{}

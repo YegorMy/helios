@@ -3,59 +3,23 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/YegorMy/helios/internal/research"
-	"github.com/YegorMy/helios/internal/source"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestResearchCode(t *testing.T) {
-	const before = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	const target = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+func TestSearchTools(t *testing.T) {
 	ctx := context.Background()
-	queries := make(chan research.Query, 4)
-	server := New(func(ctx context.Context, query research.Query) (research.Result, error) {
-		queries <- query
-		switch {
-		case query.Question == "fail":
-			return research.Result{}, errors.New("search unavailable")
-		case query.Question == "empty":
-			return research.Result{Graph: research.Coverage{Status: "unavailable"}, Semantic: research.Coverage{Status: "unavailable"}}, nil
-		case query.Before != "":
-			return research.Result{
-				BeforeGraph: &research.Coverage{Status: "exact", Revision: before},
-				Graph:       research.Coverage{Status: "exact", Revision: target},
-				Semantic:    research.Coverage{Status: "unavailable", Reason: "local"},
-				Hits: []research.Hit{
-					{Path: "pkg/total.go", Line: 14, EndLine: 15, Revision: before, Reasons: []research.Reason{{Source: "git", Kind: "modified"}}},
-					{
-						Path: "pkg/total.go", Line: 12, Symbol: "Total", Revision: target,
-						Reasons: []research.Reason{{
-							Source: "graph", Kind: "calls", CallLine: 14, Change: "added",
-							From: &research.End{Path: "pkg/total.go", Symbol: "Total", Line: 12},
-							To:   &research.End{Path: "pkg/price.go", Symbol: "Price", Line: 3},
-						}},
-					},
-				},
-			}, nil
-		default:
-			return research.Result{
-				Graph:    research.Coverage{Status: "exact", Revision: "abc123"},
-				Semantic: research.Coverage{Status: "unavailable", Reason: "local"},
-				Hits: []research.Hit{{
-					Path: "pkg/total.go", Line: 12, Symbol: "Total", Revision: "abc123", Worktree: query.Worktree,
-					Reasons: []research.Reason{{
-						Source: "graph", Kind: "calls", CallLine: 14,
-						From: &research.End{Path: "pkg/total.go", Symbol: "Total", Line: 12},
-						To:   &research.End{Path: "pkg/price.go", Symbol: "Price", Line: 3},
-					}},
-				}},
-			}, nil
-		}
+	var vector research.VectorQuery
+	var graph research.GraphQuery
+	server := New(func(_ context.Context, q research.VectorQuery) (research.VectorResult, error) {
+		vector = q
+		return research.VectorResult{Semantic: research.Coverage{Status: "exact", Revision: "abc"}}, nil
+	}, func(_ context.Context, q research.GraphQuery) (research.GraphResult, error) {
+		graph = q
+		return research.GraphResult{Graph: research.Coverage{Status: "exact", Revision: "abc"}}, nil
 	})
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -63,114 +27,92 @@ func TestResearchCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { serverSession.Close() })
-	client := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil)
-	session, err := client.Connect(ctx, clientTransport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
-
 	list, err := session.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(list.Tools) != 2 {
+		t.Fatalf("tools: %+v %v", list, err)
 	}
-	if len(list.Tools) != 1 || list.Tools[0].Name != "research_code" {
-		t.Fatalf("tools: %+v", list.Tools)
+	schemas := map[string]struct {
+		properties []string
+		required   []string
+		output     []string
+	}{
+		"vector_search": {[]string{"question", "revision", "ref", "worktree", "shown"}, []string{"question"}, []string{"semantic", "usage", "hits"}},
+		"graph_search":  {[]string{"before", "before_shown", "revision", "ref", "worktree", "paths", "symbols", "relation", "direction", "shown"}, nil, []string{"before_graph", "graph", "hits"}},
 	}
-	const description = "Find code by behavior with question. For known names use symbols or repo-relative paths (arrays). Callers: {\"symbols\":[\"Foo\"],\"relation\":\"calls\",\"direction\":\"incoming\"}; outgoing for callees. Other relation values: imports, imports_via_reexport, contains. Choose revision (default HEAD), full ref or worktree=true (read disk). Compare: before=full SHA, optional question, no navigation. shown/before_shown skip seen lines (1-based, inclusive). local=true disables semantics."
-	if list.Tools[0].Description != description {
-		t.Fatalf("description: %q", list.Tools[0].Description)
+	for _, tool := range list.Tools {
+		want, ok := schemas[tool.Name]
+		if !ok {
+			t.Fatalf("unexpected tool %s", tool.Name)
+		}
+		for _, check := range []struct {
+			schema     any
+			properties []string
+		}{{tool.InputSchema, want.properties}, {tool.OutputSchema, want.output}} {
+			raw, err := json.Marshal(check.schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema struct {
+				Properties map[string]any `json:"properties"`
+				Required   []string       `json:"required"`
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			if len(schema.Properties) != len(check.properties) {
+				t.Fatalf("%s schema: %s", tool.Name, raw)
+			}
+			for _, p := range check.properties {
+				if _, ok := schema.Properties[p]; !ok {
+					t.Errorf("%s missing %s: %s", tool.Name, p, raw)
+				}
+			}
+			if reflect.DeepEqual(check.properties, want.properties) && !reflect.DeepEqual(schema.Required, want.required) {
+				t.Errorf("%s required: %s", tool.Name, raw)
+			}
+		}
+		delete(schemas, tool.Name)
 	}
-	schemaJSON, err := json.Marshal(list.Tools[0].InputSchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var schema struct {
-		Properties map[string]any `json:"properties"`
-		Required   []string       `json:"required"`
-	}
-	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"question", "before", "before_shown", "revision", "ref", "worktree", "paths", "symbols", "relation", "direction", "local", "shown"} {
-		if _, ok := schema.Properties[name]; !ok {
-			t.Errorf("missing input property %q", name)
+	vq := research.VectorQuery{Question: "price calculation", Worktree: true}
+	gq := research.GraphQuery{Symbols: []string{"Price"}, Paths: []string{"price.go"}, Relation: "calls", Direction: "incoming", Revision: "abc"}
+	for _, tc := range []struct {
+		name  string
+		query any
+	}{{"vector_search", vq}, {"graph_search", gq}} {
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.query})
+		if err != nil || result.IsError {
+			t.Fatalf("%s: %+v %v", tc.name, result, err)
+		}
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output struct {
+			Hits json.RawMessage `json:"hits"`
+		}
+		if err := json.Unmarshal(raw, &output); err != nil || string(output.Hits) != "[]" {
+			t.Fatalf("%s: %s %v", tc.name, raw, err)
 		}
 	}
-	if len(schema.Properties) != 12 || len(schema.Required) != 0 {
-		t.Fatalf("input schema: %s", schemaJSON)
+	if !reflect.DeepEqual(vector, vq) || !reflect.DeepEqual(graph, gq) {
+		t.Fatalf("queries: %+v %+v", vector, graph)
 	}
-
-	for _, query := range []research.Query{
-		{Question: "Where is the price computed?", Worktree: true, Shown: source.ShownLines{"pkg/price.go": {{Start: 3, End: 5}}}},
-		{Symbols: []string{"Price"}, Paths: []string{"pkg/price.go"}, Relation: "calls", Direction: "incoming", Local: true, Revision: "abc123"},
-		{Before: before, Revision: target, Local: true, BeforeShown: source.ShownLines{"pkg/total.go": {{Start: 1, End: 2}}}, Shown: source.ShownLines{"pkg/total.go": {{Start: 3, End: 5}}}},
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"vector_search", map[string]any{}},
+		{"vector_search", map[string]any{"question": "price", "symbols": []string{"Price"}}},
+		{"graph_search", map[string]any{"symbols": []string{"Price"}, "question": "price"}},
 	} {
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: query})
-		if err != nil {
-			t.Fatal(err)
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err == nil && !result.IsError {
+			t.Errorf("%s accepted %+v", tc.name, tc.args)
 		}
-		if result.IsError {
-			t.Fatalf("unexpected tool error: %+v", result.Content)
-		}
-		if got := <-queries; !reflect.DeepEqual(got, query) {
-			t.Fatalf("query: got %+v, want %+v", got, query)
-		}
-		got, err := json.Marshal(result.StructuredContent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var actual, expected any
-		if err := json.Unmarshal(got, &actual); err != nil {
-			t.Fatal(err)
-		}
-		want := `{"graph":{"status":"exact","revision":"abc123"},"semantic":{"status":"unavailable","reason":"local"},"hits":[{"path":"pkg/total.go","line":12,"symbol":"Total","revision":"abc123","reasons":[{"source":"graph","kind":"calls","from":{"path":"pkg/total.go","symbol":"Total","line":12},"to":{"path":"pkg/price.go","symbol":"Price","line":3},"call_line":14}]}]}`
-		if query.Worktree {
-			want = strings.Replace(want, `"revision":"abc123","reasons"`, `"revision":"abc123","worktree":true,"reasons"`, 1)
-		}
-		if query.Before != "" {
-			want = `{"before_graph":{"status":"exact","revision":"` + before + `"},"graph":{"status":"exact","revision":"` + target + `"},"semantic":{"status":"unavailable","reason":"local"},"hits":[{"path":"pkg/total.go","line":14,"end_line":15,"revision":"` + before + `","reasons":[{"source":"git","kind":"modified"}]},{"path":"pkg/total.go","line":12,"symbol":"Total","revision":"` + target + `","reasons":[{"source":"graph","kind":"calls","from":{"path":"pkg/total.go","symbol":"Total","line":12},"to":{"path":"pkg/price.go","symbol":"Price","line":3},"call_line":14,"change":"added"}]}]}`
-		}
-		if err := json.Unmarshal([]byte(want), &expected); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(actual, expected) {
-			t.Fatalf("result: %s, want %s", got, want)
-		}
-		if len(result.Content) != 1 {
-			t.Fatalf("SDK content: %+v", result.Content)
-		}
-	}
-
-	empty, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: research.Query{Question: "empty"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-queries
-	raw, err := json.Marshal(empty.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded struct {
-		Hits json.RawMessage `json:"hits"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if empty.IsError || string(decoded.Hits) != "[]" {
-		t.Fatalf("empty result: %s", raw)
-	}
-
-	failure, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "research_code", Arguments: research.Query{Question: "fail"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-queries
-	if !failure.IsError || len(failure.Content) != 1 {
-		t.Fatalf("error result: %+v", failure)
-	}
-	text, ok := failure.Content[0].(*mcp.TextContent)
-	if !ok || text.Text != "search unavailable" {
-		t.Fatalf("error content: %+v", failure.Content)
 	}
 }

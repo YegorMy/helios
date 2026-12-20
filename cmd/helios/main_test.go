@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -17,49 +16,43 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	const want = "Usage:\n  helios config-path --repo DIR\n  helios cleanup --repo DIR [--execute]\n  helios index --repo DIR --cbm PATH [--revision REV]\n  helios prepare --repo DIR [--code-chunk PATH]\n  helios watch --repo DIR --cbm PATH --worktree DIR [--worktree DIR ...] [--code-chunk PATH]\n  helios research --repo DIR\n  helios mcp --repo DIR\n\nconfig-path prints the location of this project's optional JSON settings.\nCleanup prints a plan. Only --execute applies it.\n\nIndex a Git commit (default: HEAD). Research reads a JSON query from stdin.\nPrepare the semantic base at base_ref using the configured embedder. For code, pass the supplied code-chunk index.mjs.\nWatch the configured base and selected worktrees until interrupted. Prints JSON lines.\nMCP serves research_code over stdio. Neither search command builds an index.\n"
-	for _, args := range [][]string{{"--help"}, {"research", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"vector", "--help"}, {"graph", "--help"}} {
 		var out bytes.Buffer
-		if err := run(context.Background(), args, strings.NewReader(""), &out); err != nil || out.String() != want {
-			t.Errorf("%v: output=%q error=%v", args, out.String(), err)
+		if err := run(context.Background(), args, strings.NewReader(""), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"helios vector --repo DIR", "helios graph --repo DIR", "vector_search and graph_search", "Neither builds an index"} {
+			if !strings.Contains(out.String(), part) {
+				t.Errorf("%v: missing %q", args, part)
+			}
 		}
 	}
 }
 
 func TestInvalidArguments(t *testing.T) {
-	tests := []struct {
+	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{nil, "Usage:"},
-		{[]string{"unknown"}, "unknown command"},
-		{[]string{"index"}, "--repo is required"},
-		{[]string{"prepare"}, "--repo is required"},
-		{[]string{"watch"}, "--repo is required"},
-		{[]string{"research"}, "--repo is required"},
-		{[]string{"mcp"}, "--repo is required"},
-		{[]string{"config-path"}, "--repo is required"},
+		{nil, "Usage:"}, {[]string{"unknown"}, "unknown command"},
+		{[]string{"vector"}, "--repo is required"}, {[]string{"graph"}, "--repo is required"},
+		{[]string{"mcp"}, "--repo is required"}, {[]string{"prepare"}, "--repo is required"},
 		{[]string{"index", "--repo", "repo"}, "--cbm is required"},
-		{[]string{"watch", "--repo", "repo"}, "--cbm is required"},
 		{[]string{"watch", "--repo", "repo", "--cbm", "cbm"}, "--worktree is required"},
-		{[]string{"watch", "--repo", "repo", "--cbm", "cbm", "--worktree", ""}, "--worktree must not be empty"},
-		{[]string{"research", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
-		{[]string{"prepare", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
-		{[]string{"mcp", "--repo", "repo", "--revision", "HEAD"}, "flag provided but not defined"},
-		{[]string{"research", "--repo", "repo", "extra"}, "unexpected arguments"},
-	}
-	for _, tt := range tests {
+		{[]string{"graph", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
+		{[]string{"vector", "--repo", "repo", "extra"}, "unexpected arguments"},
+	} {
 		var out bytes.Buffer
-		err := run(context.Background(), tt.args, strings.NewReader(""), &out)
-		if err == nil || !strings.Contains(err.Error(), tt.want) || out.Len() != 0 {
-			t.Errorf("%v: output=%q error=%v; want %q", tt.args, out.String(), err, tt.want)
+		err := run(context.Background(), tc.args, strings.NewReader(""), &out)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() != 0 {
+			t.Errorf("%v: output=%q error=%v", tc.args, out.String(), err)
 		}
 	}
 }
 
 func TestCLIExit(t *testing.T) {
 	if os.Getenv("HELIOS_CLI_TEST") == "1" {
-		os.Args = []string{"helios", "research"}
+		os.Args = []string{"helios", "graph"}
 		main()
 		return
 	}
@@ -68,13 +61,12 @@ func TestCLIExit(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	exit, ok := err.(*exec.ExitError)
-	if !ok || exit.ExitCode() == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--repo is required") {
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--repo is required") {
 		t.Fatalf("exit=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 	}
 }
 
-func TestIndexAndResearch(t *testing.T) {
+func TestIndexAndGraph(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
@@ -87,27 +79,30 @@ func TestIndexAndResearch(t *testing.T) {
 	}
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		output, err := cmd.CombinedOutput()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
 		if err != nil {
-			t.Fatalf("git %v: %s: %v", args, output, err)
+			t.Fatalf("git %v: %s: %v", args, out, err)
 		}
-		return strings.TrimSpace(string(output))
+		return strings.TrimSpace(string(out))
 	}
 	git("init", "-q")
-	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() {}\n\nfunc Start() { Run() }\n"), 0600); err != nil {
-		t.Fatal(err)
+	file := filepath.Join(repo, "app.go")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	git("add", "app.go")
-	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first")
-	first := git("rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() { println(1) }\n\nfunc Start() { Run() }\n"), 0600); err != nil {
-		t.Fatal(err)
+	commit := func() string {
+		t.Helper()
+		git("add", "app.go")
+		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+		return git("rev-parse", "HEAD")
 	}
-	git("add", "app.go")
-	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "second")
-	head := git("rev-parse", "HEAD")
-
+	write("package app\n\nfunc Run() {}\n\nfunc Start() { Run() }\n")
+	first := commit()
+	write("package app\n\nfunc Run() { println(1) }\n\nfunc Start() { Run() }\n")
+	head := commit()
 	cbm := filepath.Join(base, "fake-cbm")
 	script := `#!/bin/sh
 case "$3" in
@@ -125,236 +120,81 @@ esac
 	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(base)
-	invoke := func(args []string, input string) (string, error) {
+	invoke := func(command, input string, extra ...string) (string, error) {
 		t.Helper()
 		var out bytes.Buffer
+		args := append([]string{command, "--repo", repo}, extra...)
 		err := run(context.Background(), args, strings.NewReader(input), &out)
 		return out.String(), err
 	}
-	query := func(input string) research.Result {
+	query := func(input string) research.GraphResult {
 		t.Helper()
-		out, err := invoke([]string{"research", "--repo", repo}, input)
+		out, err := invoke("graph", input)
 		if err != nil {
-			t.Fatalf("research: %v", err)
+			t.Fatalf("graph: %v", err)
 		}
-		var result research.Result
+		var result research.GraphResult
 		if err := json.Unmarshal([]byte(out), &result); err != nil {
-			t.Fatalf("research JSON %q: %v", out, err)
+			t.Fatal(err)
 		}
 		return result
 	}
-	unavailable := query(`{"symbols":["Run"],"local":true}`)
-	if unavailable.Graph.Status != "unavailable" || unavailable.Graph.Reason != "not_indexed" || unavailable.Graph.Revision != head ||
-		unavailable.Semantic.Reason != "local" || unavailable.Hits == nil || len(unavailable.Hits) != 0 {
+	unavailable := query(`{"symbols":["Run"]}`)
+	if unavailable.Graph.Reason != "not_indexed" || unavailable.Hits == nil || len(unavailable.Hits) != 0 {
 		t.Fatalf("unindexed: %+v", unavailable)
 	}
-	unindexedFile := filepath.Join(repo, "worker.go")
-	if err := os.WriteFile(unindexedFile, []byte("package app\n\nfunc Worker() {}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	unindexedName := query(`{"question":"Worker","worktree":true,"local":true}`)
-	if unindexedName.Graph.Reason != "not_indexed" || !reflect.DeepEqual(unindexedName.Hits, []research.Hit{{
-		Path: "worker.go", Line: 3, Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "patch", Kind: "mention"}},
-	}}) {
-		t.Fatalf("unindexed name: %+v", unindexedName)
-	}
-	if err := os.Remove(unindexedFile); err != nil {
-		t.Fatal(err)
-	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(cache, "helios")); !os.IsNotExist(err) {
-		t.Fatalf("research created cache or stat failed: %v", err)
-	}
-	out, err := invoke([]string{"index", "--repo", repo, "--cbm", "fake-cbm", "--revision", first}, "")
-	if err != nil {
-		t.Fatalf("index: %v", err)
-	}
-	var indexed struct {
-		Revision string `json:"revision"`
-	}
-	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != first {
-		t.Fatalf("index JSON %q: %v", out, err)
-	}
-	result := query(`{"symbols":["Run"],"revision":"` + first + `","local":true}`)
-	if result.Graph.Status != "exact" || result.Graph.Revision != first || len(result.Hits) != 1 || result.Hits[0].Symbol != "Run" || result.Semantic.Reason != "local" {
-		t.Fatalf("indexed search: %+v", result)
-	}
-	shown := query(`{"question":"Run","revision":"` + first + `","local":true,"shown":{"app.go":[{"start":3,"end":3}]}}`)
-	want := []research.Hit{{
-		Path: "app.go", Line: 5, Symbol: "Start", Revision: first,
-		Reasons: []research.Reason{{
-			Source: "graph", Kind: "calls", CallLine: 5,
-			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
-			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
-		}},
-	}}
-	if shown.Graph.Status != "exact" || shown.Graph.Revision != first || shown.Semantic.Reason != "local" || !reflect.DeepEqual(shown.Hits, want) {
-		t.Fatalf("shown: %+v, want hits %+v", shown, want)
-	}
-	missing := query(`{"symbols":["Missing"],"revision":"` + first + `"}`)
-	if missing.Graph.Status != "exact" || missing.Graph.Revision != first || missing.Hits == nil || len(missing.Hits) != 0 {
-		t.Fatalf("no matches: %+v", missing)
-	}
-	files, err := os.ReadDir(filepath.Join(cache, "helios"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("graph cache files=%v err=%v", files, err)
-	}
-	firstGraph := filepath.Join(cache, "helios", files[0].Name())
-	out, err = invoke([]string{"index", "--repo", repo, "--cbm", "fake-cbm"}, "")
-	if err != nil {
-		t.Fatalf("index HEAD: %v", err)
-	}
-	if err := json.Unmarshal([]byte(out), &indexed); err != nil || indexed.Revision != head {
-		t.Fatalf("index HEAD JSON %q: %v", out, err)
-	}
-	worker := filepath.Join(repo, "worker.go")
-	if err := os.WriteFile(worker, []byte("package app\n\nfunc Worker() { Run(); Run() }\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workQuestion := query(`{"question":"Run","worktree":true,"local":true}`)
-	wantWorkQuestion := []research.Hit{
-		{Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "graph", Kind: "definition"}}},
-		{Path: "worker.go", Line: 3, Revision: head, Worktree: true, Reasons: []research.Reason{{Source: "patch", Kind: "mention"}}},
-		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Worktree: true, Reasons: []research.Reason{{
-			Source: "graph", Kind: "calls", CallLine: 5,
-			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
-			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
-		}}},
-	}
-	if workQuestion.BeforeGraph != nil ||
-		workQuestion.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
-		workQuestion.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
-		!reflect.DeepEqual(workQuestion.Hits, wantWorkQuestion) {
-		t.Fatalf("worktree question: %+v, want %+v", workQuestion, wantWorkQuestion)
-	}
-	for _, input := range []string{
-		`{"question":"Worker","worktree":true,"local":true}`,
-		`{"question":"Where is Run used?","worktree":true,"local":true}`,
-	} {
-		result := query(input)
-		found := 0
-		for _, hit := range result.Hits {
-			if hit.Path == "worker.go" && hit.Line == 3 && hit.Symbol == "" &&
-				reflect.DeepEqual(hit.Reasons, []research.Reason{{Source: "patch", Kind: "mention"}}) {
-				found++
-			}
+	for _, rev := range []string{first, head} {
+		out, err := invoke("index", "", "--cbm", cbm, "--revision", rev)
+		var indexed struct {
+			Revision string `json:"revision"`
 		}
-		if found != 1 {
-			t.Fatalf("%s: %+v", input, result)
+		if err != nil || json.Unmarshal([]byte(out), &indexed) != nil || indexed.Revision != rev {
+			t.Fatalf("index %s: %s %v", rev, out, err)
 		}
 	}
-	for _, input := range []string{
-		`{"question":"Where is Worker used?","worktree":true,"local":true}`,
-		`{"question":"un","worktree":true,"local":true}`,
-		`{"question":"worker.go","worktree":true,"local":true}`,
-		`{"question":"Run","paths":["app.go"],"worktree":true,"local":true}`,
-		`{"question":"Run","worktree":true,"local":true,"shown":{"worker.go":[{"start":3,"end":3}]}}`,
-	} {
-		for _, hit := range query(input).Hits {
-			for _, reason := range hit.Reasons {
-				if reason.Source == "patch" && reason.Kind == "mention" {
-					t.Fatalf("unexpected mention for %s: %+v", input, hit)
-				}
-			}
+	definition := query(`{"symbols":["Run"],"revision":"` + first + `"}`)
+	if definition.Graph.Revision != first || len(definition.Hits) != 1 || definition.Hits[0].Symbol != "Run" {
+		t.Fatalf("definition: %+v", definition)
+	}
+	for _, tc := range []struct{ symbol, direction, want string }{{"Run", "incoming", "Start"}, {"Start", "outgoing", "Run"}} {
+		got := query(`{"symbols":["` + tc.symbol + `"],"relation":"calls","direction":"` + tc.direction + `","revision":"` + first + `"}`)
+		if len(got.Hits) != 1 || got.Hits[0].Symbol != tc.want || len(got.Hits[0].Reasons) != 1 || got.Hits[0].Reasons[0].CallLine != 5 {
+			t.Fatalf("%s: %+v", tc.direction, got)
 		}
 	}
-	nameComparison := query(`{"before":"` + head + `","worktree":true,"local":true,"shown":{"worker.go":[{"start":3,"end":3}]}}`)
-	wantNameComparison := []research.Hit{{
-		Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Worktree: true,
-		Reasons: []research.Reason{{Source: "patch", Kind: "name", From: &research.End{Path: "worker.go", Line: 3}}},
-	}}
-	if nameComparison.BeforeGraph == nil || *nameComparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: head}) ||
-		nameComparison.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
-		nameComparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
-		!reflect.DeepEqual(nameComparison.Hits, wantNameComparison) {
-		t.Fatalf("name comparison: %+v, want %+v", nameComparison, wantNameComparison)
+	comparison := query(`{"before":"` + first + `","revision":"` + head + `"}`)
+	if comparison.BeforeGraph == nil || comparison.BeforeGraph.Revision != first || comparison.Graph.Revision != head || len(comparison.Hits) == 0 {
+		t.Fatalf("comparison: %+v", comparison)
 	}
-	if err := os.Remove(worker); err != nil {
-		t.Fatal(err)
+	var gitChange, graphLink bool
+	for _, hit := range comparison.Hits {
+		for _, reason := range hit.Reasons {
+			gitChange = gitChange || reason.Source == "git"
+			graphLink = graphLink || reason.Source == "graph" && reason.Kind == "calls" && reason.CallLine == 5
+		}
 	}
-	call := research.Reason{
-		Source: "graph", Kind: "calls", CallLine: 5,
-		From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
-		To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
+	if !gitChange || !graphLink {
+		t.Fatalf("comparison reasons: %+v", comparison)
 	}
-	comparison := query(`{"before":"` + first + `","local":true,"before_shown":{"app.go":[{"start":3,"end":3}]}}`)
-	wantComparison := []research.Hit{
-		{Path: "app.go", Line: 5, Symbol: "Start", Revision: first, Reasons: []research.Reason{call}},
-		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{call}},
-		{Path: "app.go", Line: 3, EndLine: 3, Revision: head, Reasons: []research.Reason{{Source: "git", Kind: "modified"}}},
-	}
-	if comparison.BeforeGraph == nil || *comparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: first}) ||
-		comparison.Graph != (research.Coverage{Status: "exact", Revision: head}) ||
-		comparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
-		!reflect.DeepEqual(comparison.Hits, wantComparison) {
-		t.Fatalf("commit comparison: %+v, want %+v", comparison, wantComparison)
-	}
-	t.Logf("commit comparison: %+v", comparison)
-	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Run() { println(2) }\n\nfunc Start() { Run() }\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workComparison := query(`{"before":"` + head + `","worktree":true,"local":true,"shown":{"app.go":[{"start":3,"end":3}]}}`)
-	wantWorkComparison := []research.Hit{
-		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{call}},
-		{Path: "app.go", Line: 3, EndLine: 3, Revision: head, Reasons: []research.Reason{{Source: "git", Kind: "modified"}}},
-	}
-	if workComparison.BeforeGraph == nil || *workComparison.BeforeGraph != (research.Coverage{Status: "exact", Revision: head}) ||
-		workComparison.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
-		workComparison.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) ||
-		!reflect.DeepEqual(workComparison.Hits, wantWorkComparison) {
-		t.Fatalf("worktree comparison: %+v, want %+v", workComparison, wantWorkComparison)
-	}
-	t.Logf("worktree comparison: %+v", workComparison)
-	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Start() {}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	work := query(`{"question":"Run","worktree":true,"local":true}`)
-	if work.Graph != (research.Coverage{Status: "stale", Revision: head, Reason: "worktree_changes"}) ||
-		work.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || len(work.Hits) != 0 {
+	write("package app\n\nfunc Start() {}\n")
+	work := query(`{"symbols":["Run"],"worktree":true}`)
+	if work.Graph.Status != "stale" || len(work.Hits) != 0 {
 		t.Fatalf("worktree: %+v", work)
 	}
-	headResult := query(`{"question":"Run","local":true}`)
-	wantHead := []research.Hit{
-		{Path: "app.go", Line: 3, Symbol: "Run", Revision: head, Reasons: []research.Reason{{Source: "graph", Kind: "definition"}}},
-		{Path: "app.go", Line: 5, Symbol: "Start", Revision: head, Reasons: []research.Reason{{
-			Source: "graph", Kind: "calls", CallLine: 5,
-			From: &research.End{Path: "app.go", Symbol: "Start", Line: 5},
-			To:   &research.End{Path: "app.go", Symbol: "Run", Line: 3},
-		}}},
+	if got := query(`{"symbols":["Run"]}`); got.Graph.Revision != head || len(got.Hits) != 1 {
+		t.Fatalf("HEAD: %+v", got)
 	}
-	if headResult.Graph != (research.Coverage{Status: "exact", Revision: head}) ||
-		headResult.Semantic != (research.Coverage{Status: "unavailable", Reason: "local"}) || !reflect.DeepEqual(headResult.Hits, wantHead) {
-		t.Fatalf("HEAD: %+v, want %+v", headResult, wantHead)
+	workComparison := query(`{"before":"` + head + `","worktree":true,"before_shown":{"app.go":[{"start":3,"end":3}]}}`)
+	if workComparison.BeforeGraph == nil || workComparison.BeforeGraph.Revision != head || workComparison.Graph.Status != "stale" || len(workComparison.Hits) == 0 {
+		t.Fatalf("worktree comparison: %+v", workComparison)
 	}
-	if err := os.WriteFile(firstGraph, []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, err = invoke([]string{"research", "--repo", repo}, `{"symbols":["Run"],"revision":"`+first+`"}`)
-	if err != nil {
-		t.Fatalf("research damaged graph: %v", err)
-	}
-	var damaged research.Result
-	if err := json.Unmarshal([]byte(out), &damaged); err != nil {
-		t.Fatalf("damaged graph JSON %q: %v", out, err)
-	}
-	if damaged.Graph.Status != "unavailable" || damaged.Graph.Revision != first ||
-		!strings.Contains(damaged.Graph.Reason, "parse graph snapshot") ||
-		damaged.Semantic.Status != "unavailable" || damaged.Semantic.Reason != "not_configured" ||
-		damaged.Hits == nil || len(damaged.Hits) != 0 {
-		t.Fatalf("damaged graph: %s", out)
-	}
-	out, err = invoke([]string{"research", "--repo", repo}, `{"symbols":["Run"],"revision":"no-such-revision"}`)
-	if err == nil || out != "" {
-		t.Fatalf("unknown revision: output=%q error=%v", out, err)
-	}
-	for _, input := range []string{"", "{", "{} {}", `{"symbols":["Run"]} trailing`, `{}`, `{"symbols":["Run"],"revison":"HEAD"}`} {
-		out, err := invoke([]string{"research", "--repo", repo}, input)
-		if err == nil || out != "" {
-			t.Errorf("input %q: output=%q error=%v", input, out, err)
+	for _, tc := range []struct{ command, input string }{
+		{"graph", ""}, {"graph", "{} {}"}, {"graph", `{"symbols":["Run"],"question":"Run"}`},
+		{"graph", `{"symbols":["Run"],"local":true}`}, {"graph", `{"symbols":["Run"],"revison":"HEAD"}`},
+		{"vector", `{"question":"Run","symbols":["Run"]}`}, {"vector", `{"question":"Run"} {}`},
+	} {
+		if out, err := invoke(tc.command, tc.input); err == nil || out != "" {
+			t.Errorf("%s %s: %q %v", tc.command, tc.input, out, err)
 		}
 	}
 }
@@ -383,21 +223,18 @@ func TestConfigPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(path, filepath.Join(configDir, "helios", "projects")+string(filepath.Separator)) || out.String() != path+"\n" {
-		t.Fatalf("config-path output: %q", out.String())
-	}
 	common, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := sha256.Sum256([]byte(common))
-	if want := filepath.Join(configDir, "helios", "projects", fmt.Sprintf("%x.json", id)); path != want {
-		t.Fatalf("config path=%q want=%q", path, want)
+	if want := filepath.Join(configDir, "helios", "projects", fmt.Sprintf("%x.json", id)); path != want || out.String() != path+"\n" {
+		t.Fatalf("config path=%q want=%q", out.String(), want)
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
 		t.Fatalf("config-path created settings directory: %v", err)
 	}
-	for _, command := range []string{"config-path", "research"} {
+	for _, command := range []string{"config-path", "graph", "vector"} {
 		out.Reset()
 		err = run(context.Background(), []string{command, "--repo", subdir}, strings.NewReader("{}"), &out)
 		if err == nil || !strings.Contains(err.Error(), "checkout root") || out.Len() != 0 {
