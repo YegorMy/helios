@@ -27,7 +27,7 @@ func (s Store) localProfile() (semantic.Profile, EmbedFunc, error) {
 	return *profile, local.Embed, nil
 }
 
-func (s Store) Prepare(ctx context.Context, module string) (SemanticBuild, error) {
+func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild, err error) {
 	sha, err := s.ResolveBase(ctx)
 	if err != nil {
 		return SemanticBuild{}, err
@@ -35,10 +35,43 @@ func (s Store) Prepare(ctx context.Context, module string) (SemanticBuild, error
 	if sha == "" {
 		return SemanticBuild{}, fmt.Errorf("base_ref is required")
 	}
-	profile, embed, err := s.localProfile()
+	parsed, err := s.SemanticProfile()
 	if err != nil {
 		return SemanticBuild{}, err
 	}
+	if parsed == nil {
+		return SemanticBuild{}, fmt.Errorf("semantic profile is required")
+	}
+	profile := *parsed
+	var embed EmbedFunc
+	var attempts, tokens int
+	switch profile.Contract.Embedder.Protocol {
+	case "local-terms-v1":
+		local, err := semantic.NewLocalTerms(profile.Contract.Embedder)
+		if err != nil {
+			return SemanticBuild{}, err
+		}
+		embed = local.Embed
+	case "voyage-embeddings-v1":
+		client, err := semantic.VoyageForProfile(profile)
+		if err != nil {
+			return SemanticBuild{}, err
+		}
+		embed = func(ctx context.Context, inputs []string) ([][]float32, error) {
+			attempts++
+			vectors, usage, err := client.Embed(ctx, inputs, "document")
+			tokens += usage
+			return vectors, err
+		}
+	default:
+		return SemanticBuild{}, fmt.Errorf("unsupported embedder protocol")
+	}
+	defer func() {
+		build.EmbeddingTokens = tokens
+		if err != nil && attempts > 0 {
+			err = fmt.Errorf("embedding_tokens=%d (known usage): %w", tokens, err)
+		}
+	}()
 	path, _, err := s.Storage()
 	if err != nil {
 		return SemanticBuild{}, err
