@@ -17,11 +17,14 @@ func (o *Observation) Run(ctx context.Context, deliver func(ObservationResult) e
 	}()
 	for ctx.Err() == nil {
 		result := o.Step(ctx, time.Now())
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && result.EmbeddingTokens == 0 {
 			break
 		}
 		if err = deliver(result); err != nil || result.Group.Remaining == 0 {
 			return err
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		timer := time.NewTimer(time.Second)
 		select {

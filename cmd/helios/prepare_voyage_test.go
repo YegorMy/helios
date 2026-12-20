@@ -123,7 +123,8 @@ func TestPrepareVoyage(t *testing.T) {
 	commit("first\nsecond\nthird\n")
 	failAt = 3
 	out, err = invoke("prepare", "--repo", repo)
-	if err == nil || !strings.Contains(err.Error(), "embedding_tokens=17") || !strings.Contains(err.Error(), "503") || out != "" ||
+	if err == nil || !strings.Contains(err.Error(), "embedding_tokens=17") || !strings.Contains(err.Error(), "503") ||
+		!strings.Contains(err.Error(), "only received usage") || !strings.Contains(err.Error(), "manual retry may pay again") || out != "" ||
 		!reflect.DeepEqual(sent, [][]string{{"# a.md\n# Lines 1-1\n\nfirst"}, {"# a.md\n# Lines 2-2\n\nsecond"}, {"# a.md\n# Lines 3-3\n\nthird"}}) {
 		t.Fatalf("delta: out=%q err=%v sent=%v", out, err, sent)
 	}
