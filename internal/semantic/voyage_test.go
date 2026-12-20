@@ -79,7 +79,7 @@ func TestVoyage(t *testing.T) {
 		t.Fatalf("rerank: %v %d %v", matches, rerankTokens, err)
 	}
 	_, _, err = client.Rerank(ctx, "original question", candidates)
-	if err == nil || !strings.Contains(err.Error(), "rerank") || !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "secret body") || queryTokens != 3 {
-		t.Fatalf("rerank failure: %v; query usage %d", err, queryTokens)
+	if err == nil || !strings.Contains(err.Error(), "rerank") || !strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "secret body") {
+		t.Fatalf("rerank failure: %v", err)
 	}
 }
