@@ -144,8 +144,8 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 	}
 	server := mcpserver.New(func(ctx context.Context, q research.VectorQuery) (research.VectorResult, error) {
 		return research.Vector(ctx, q, store)
-	}, func(ctx context.Context, q research.GraphQuery) (research.GraphResult, error) {
-		return research.Graph(ctx, q, store)
+	}, func(ctx context.Context, q research.LSPQuery) (research.LSPResult, error) {
+		return research.LSP(ctx, q, store)
 	})
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -159,15 +159,6 @@ func TestVoyageCLIAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
-	startGraph := len(snapshot())
-	var graphOut bytes.Buffer
-	if err := run(ctx, []string{"graph", "--repo", repo}, strings.NewReader(`{"symbol":"Price"}`), &graphOut); err != nil {
-		t.Fatal(err)
-	}
-	graphResult, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "graph_search", Arguments: research.GraphQuery{Symbol: "Price"}})
-	if err != nil || graphResult.IsError || len(snapshot()) != startGraph {
-		t.Fatalf("graph made provider requests: result=%+v err=%v requests=%+v", graphResult, err, snapshot()[startGraph:])
-	}
 	q := research.VectorQuery{Question: "quantum nebula", Worktree: true, Shown: source.ShownLines{"shown.md": {{Start: 1, End: 1}}}}
 	queryJSON, err := json.Marshal(q)
 	if err != nil {

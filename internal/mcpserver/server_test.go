@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/YegorMy/helios/internal/navigation"
 	"github.com/YegorMy/helios/internal/research"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -13,13 +14,13 @@ import (
 func TestSearchTools(t *testing.T) {
 	ctx := context.Background()
 	var vector research.VectorQuery
-	var graph research.GraphQuery
+	var lsp research.LSPQuery
 	server := New(func(_ context.Context, q research.VectorQuery) (research.VectorResult, error) {
 		vector = q
 		return research.VectorResult{Semantic: research.Coverage{Status: "exact", Revision: "abc"}}, nil
-	}, func(_ context.Context, q research.GraphQuery) (research.GraphResult, error) {
-		graph = q
-		return research.GraphResult{Graph: research.Coverage{Status: "exact", Revision: "abc"}}, nil
+	}, func(_ context.Context, q research.LSPQuery) (research.LSPResult, error) {
+		lsp = q
+		return research.LSPResult{Revision: "abc", Results: []navigation.Result{}}, nil
 	})
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -42,7 +43,7 @@ func TestSearchTools(t *testing.T) {
 		output     []string
 	}{
 		"vector_search": {[]string{"question", "revision", "ref", "worktree", "shown"}, []string{"question"}, []string{"semantic", "usage", "hits"}},
-		"graph_search":  {[]string{"before", "before_shown", "revision", "ref", "worktree", "path", "symbol", "relation", "direction", "shown"}, nil, []string{"before_graph", "graph", "hits"}},
+		"lsp_search":    {[]string{"revision", "ref", "worktree", "requests"}, []string{"requests"}, []string{"revision", "worktree", "server", "snapshot", "state", "results"}},
 	}
 	for _, tool := range list.Tools {
 		want, ok := schemas[tool.Name]
@@ -79,15 +80,13 @@ func TestSearchTools(t *testing.T) {
 		delete(schemas, tool.Name)
 	}
 	vq := research.VectorQuery{Question: "price calculation", Worktree: true}
-	gq := research.GraphQuery{Symbol: "Price", Path: "price.go", Relation: "calls", Direction: "incoming", Revision: "abc"}
+	lq := research.LSPQuery{Revision: "abc", Requests: []navigation.Request{{Op: "incoming", Path: "price.go", Symbol: "Price"}}}
 	for _, tc := range []struct {
 		name  string
 		query any
 	}{
 		{"vector_search", vq},
-		{"graph_search", map[string]string{
-			"symbol": "Price", "path": "price.go", "relation": "calls", "direction": "incoming", "revision": "abc",
-		}},
+		{"lsp_search", lq},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.query})
 		if err != nil || result.IsError {
@@ -100,12 +99,14 @@ func TestSearchTools(t *testing.T) {
 		var output struct {
 			Hits json.RawMessage `json:"hits"`
 		}
-		if err := json.Unmarshal(raw, &output); err != nil || string(output.Hits) != "[]" {
-			t.Fatalf("%s: %s %v", tc.name, raw, err)
+		if tc.name == "vector_search" {
+			if err := json.Unmarshal(raw, &output); err != nil || string(output.Hits) != "[]" {
+				t.Fatalf("%s: %s %v", tc.name, raw, err)
+			}
 		}
 	}
-	if !reflect.DeepEqual(vector, vq) || !reflect.DeepEqual(graph, gq) {
-		t.Fatalf("queries: %+v %+v", vector, graph)
+	if !reflect.DeepEqual(vector, vq) || !reflect.DeepEqual(lsp, lq) {
+		t.Fatalf("queries: %+v %+v", vector, lsp)
 	}
 	for _, tc := range []struct {
 		name string
@@ -113,8 +114,8 @@ func TestSearchTools(t *testing.T) {
 	}{
 		{"vector_search", map[string]any{}},
 		{"vector_search", map[string]any{"question": "price", "symbol": "Price"}},
-		{"graph_search", map[string]any{"symbol": "Price", "question": "price"}},
-		{"graph_search", map[string]any{"symbols": []string{"Price"}, "paths": []string{"price.go"}}},
+		{"lsp_search", map[string]any{"question": "price"}},
+		{"lsp_search", map[string]any{"requests": []any{map[string]any{"op": "symbols", "path": "price.go", "question": "price"}}}},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 		if err == nil && !result.IsError {

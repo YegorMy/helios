@@ -48,11 +48,6 @@ func TestObservationVoyage(t *testing.T) {
 	if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cbm := filepath.Join(root, "cbm")
-	script := "#!/bin/sh\ncase \"$3\" in\nindex_repository) echo '{\"project\":\"fixture\"}' ;;\nquery_graph) case \"$*\" in *'MATCH (f:File)'*) echo '{\"rows\":[[\"a.md\"]],\"has_more\":false}' ;; *) echo '{\"rows\":[],\"has_more\":false}' ;; esac ;;\n*) exit 1 ;;\nesac\n"
-	if err := os.WriteFile(cbm, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
 	requests := 0
 	failAt := 0
 	old := http.DefaultTransport
@@ -85,14 +80,14 @@ func TestObservationVoyage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tree, "a.md"), []byte("other change\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	observation, err := OpenObservation(ctx, store, cbm, "", []string{repo, tree})
+	observation, err := OpenObservation(ctx, store, "", []string{repo, tree})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	failAt = 4
 	step := observation.Step(ctx, now)
-	if step.BaseErr != nil || step.Base.Graph.Err != nil || !step.Base.Graph.Updated || !step.Base.Semantic.Updated ||
+	if step.BaseErr != nil || !step.Base.Semantic.Updated ||
 		step.EmbeddingTokens != 34 || requests != 4 || len(step.Group.Errors) != 1 ||
 		!strings.Contains(step.Group.Errors[0].Err.Error(), "manually restart") || !strings.Contains(step.Group.Errors[0].Err.Error(), "503") {
 		t.Fatalf("failed step: %+v requests=%d", step, requests)
@@ -101,8 +96,8 @@ func TestObservationVoyage(t *testing.T) {
 	c := commit("C")
 	git("branch", "-f", "base", c)
 	next := observation.Step(ctx, now.Add(time.Second))
-	if requests != 4 || next.EmbeddingTokens != 0 || next.Base.Target != c || !next.Base.Graph.Updated ||
-		next.Base.Graph.Err != nil || next.Base.Semantic.Err == nil || !strings.Contains(next.Base.Semantic.Err.Error(), "charged again") {
+	if requests != 4 || next.EmbeddingTokens != 0 || next.Base.Target != c ||
+		next.Base.Semantic.Err == nil || !strings.Contains(next.Base.Semantic.Err.Error(), "charged again") {
 		t.Fatalf("blocked step: %+v requests=%d", next, requests)
 	}
 	if stop := observation.Stop(ctx, now); stop.CloseErr != nil || len(stop.Group.Errors) != 0 {

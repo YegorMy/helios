@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/YegorMy/helios/internal/graph"
 	"github.com/YegorMy/helios/internal/semantic"
 	"github.com/YegorMy/helios/internal/source"
 )
@@ -21,6 +20,7 @@ import (
 type Store struct {
 	source.Selection
 	Repo, Dir string
+	LSP       json.RawMessage
 	common    string
 	baseRef   *string
 	semantic  json.RawMessage
@@ -64,6 +64,7 @@ func Open(ctx context.Context, repo string) (Store, error) {
 		MaxFileBytes json.RawMessage `json:"max_file_bytes"`
 		Semantic     json.RawMessage `json:"semantic"`
 		Storage      json.RawMessage `json:"storage"`
+		LSP          json.RawMessage `json:"lsp"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -103,7 +104,11 @@ func Open(ctx context.Context, repo string) (Store, error) {
 	if err != nil {
 		return Store{}, fmt.Errorf("cache directory: %w", err)
 	}
-	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, baseRef: config.BaseRef, semantic: config.Semantic, storage: config.Storage}, nil
+	return Store{Repo: repo, Selection: selection, Dir: filepath.Join(cache, "helios"), common: common, baseRef: config.BaseRef, semantic: config.Semantic, storage: config.Storage, LSP: config.LSP}, nil
+}
+
+func (s Store) LSPDir() string {
+	return filepath.Join(s.Dir, "lsp", projectID(s.common))
 }
 
 func (s Store) ResolveBase(ctx context.Context) (string, error) {
@@ -112,20 +117,6 @@ func (s Store) ResolveBase(ctx context.Context) (string, error) {
 	}
 	_, sha, err := source.ResolveRefSource(ctx, s.common, *s.baseRef)
 	return sha, err
-}
-
-func (s Store) buildBase(ctx context.Context, sha, cbm string) (bool, error) {
-	_, err := os.Stat(s.path(sha))
-	if err == nil {
-		return false, nil
-	}
-	if !os.IsNotExist(err) {
-		return false, err
-	}
-	base := s
-	base.Repo = s.common
-	_, err = base.Build(ctx, sha, cbm)
-	return err == nil, err
 }
 
 func (s Store) SemanticProfile() (*semantic.Profile, error) {
@@ -185,58 +176,4 @@ func commonDir(ctx context.Context, repo string) (string, error) {
 		return "", err
 	}
 	return common, nil
-}
-
-func (s Store) Build(ctx context.Context, revision, cbm string) (string, error) {
-	var snapshot graph.Graph
-	var sha string
-	err := source.WithCommit(ctx, s.Repo, revision, s.Selection, func(root, prefix, resolved string) error {
-		g, err := graph.Extract(ctx, cbm, root, prefix)
-		if err != nil {
-			return err
-		}
-		snapshot, sha = g, resolved
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	path := s.path(sha)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(snapshot)
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		return "", err
-	}
-	return sha, nil
-}
-
-func (s Store) ReadGraph(sha string) (*graph.Graph, error) {
-	path := s.path(sha)
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read graph snapshot: %w", err)
-	}
-	var g graph.Graph
-	if err := json.Unmarshal(data, &g); err != nil {
-		return nil, fmt.Errorf("parse graph snapshot: %w", err)
-	}
-	return &g, nil
-}
-
-func (s Store) path(sha string) string {
-	data, _ := json.Marshal(struct {
-		Common    string
-		SHA       string
-		Selection source.Selection
-	}{s.common, sha, s.Selection})
-	key := sha256.Sum256(data)
-	return filepath.Join(s.Dir, hex.EncodeToString(key[:])+".json")
 }

@@ -1,6 +1,10 @@
 module github.com/YegorMy/helios
 
-go 1.26.0
+go 1.26.10
+
+require github.com/owenrumney/go-lsp v0.3.1
+
+replace github.com/owenrumney/go-lsp => github.com/YegorMy/go-lsp v0.0.0-20261220215958-0f38027d6d5b
 
 require github.com/modelcontextprotocol/go-sdk v1.8.0
 

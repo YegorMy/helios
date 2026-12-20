@@ -17,11 +17,6 @@ type BaseSemanticOptions struct {
 	Embed   EmbedFunc
 }
 
-type BaseGraphResult struct {
-	Updated bool
-	Err     error
-}
-
 type BaseSemanticResult struct {
 	Updated bool
 	Build   SemanticBuild
@@ -30,17 +25,15 @@ type BaseSemanticResult struct {
 
 type BaseResult struct {
 	Target   string
-	Graph    BaseGraphResult
 	Semantic BaseSemanticResult
 }
 
-func (s Store) UpdateBase(ctx context.Context, cbm string, options *BaseSemanticOptions) (BaseResult, error) {
+func (s Store) UpdateBase(ctx context.Context, options *BaseSemanticOptions) (BaseResult, error) {
 	sha, err := s.ResolveBase(ctx)
 	if err != nil || sha == "" {
 		return BaseResult{}, err
 	}
 	result := BaseResult{Target: sha}
-	result.Graph.Updated, result.Graph.Err = s.buildBase(ctx, sha, cbm)
 	if options == nil {
 		return result, nil
 	}

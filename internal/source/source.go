@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -77,40 +76,6 @@ func SelectRoot(sourceRoot string) (string, error) {
 	return rel, nil
 }
 
-// WithCommit materializes selected files for the duration of use.
-func WithCommit(ctx context.Context, repo, revision string, selection Selection, use func(root, prefix, sha string) error) error {
-	rel := selection.SourceRoot
-	base, err := os.MkdirTemp("", "helios-source-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(base)
-	base, err = filepath.Abs(base)
-	if err != nil {
-		return err
-	}
-	root := base
-	prefix := ""
-	if rel != "." {
-		root = filepath.Join(base, rel)
-		prefix = filepath.ToSlash(rel) + "/"
-	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	sha, err := ReadCommit(ctx, repo, revision, selection, func(path string, content []byte) error {
-		dest := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, prefix)))
-		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-			return err
-		}
-		return os.WriteFile(dest, content, 0600)
-	})
-	if err != nil {
-		return err
-	}
-	return use(root, prefix, sha)
-}
-
 // ReadCommit calls receive with repository-relative paths and unmodified file bytes.
 func ReadCommit(ctx context.Context, repo, revision string, selection Selection, receive func(path string, content []byte) error) (string, error) {
 	sha, err := ResolveCommit(ctx, repo, revision)
@@ -130,6 +95,10 @@ func ReadCommit(ctx context.Context, repo, revision string, selection Selection,
 }
 
 func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]string, []string, error) {
+	return listSnapshotTree(ctx, repo, sha, selection, nil, nil, false)
+}
+
+func listSnapshotTree(ctx context.Context, repo, sha string, selection Selection, omit map[string]bool, skipped map[string]string, allowMissingRoot bool) ([]string, []string, error) {
 	rel := selection.SourceRoot
 	prefix := ""
 	args := []string{"-C", repo, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha}
@@ -170,12 +139,25 @@ func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]s
 		if rel != "." && strings.HasPrefix(p, prefix) {
 			foundDir = true
 		}
+		if rel != "." && !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		if omit[p] {
+			continue
+		}
+		if skipped != nil && (fields[0] == "100644" || fields[0] == "100755") && !selection.includes(p) {
+			skipped[p] = "path"
+			continue
+		}
 		selected, err := selectedTreeEntry(fields, p, selection)
 		if err != nil {
 			treeErr = err
 			break
 		}
 		if !selected {
+			if skipped != nil && (fields[0] == "100644" || fields[0] == "100755") && selection.includes(p) {
+				skipped[p] = "size"
+			}
 			continue
 		}
 		ids = append(ids, fields[2])
@@ -189,7 +171,7 @@ func listCommit(ctx context.Context, repo, sha string, selection Selection) ([]s
 	} else if err != nil {
 		return nil, nil, fmt.Errorf("git ls-tree: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	if !foundDir {
+	if !foundDir && !allowMissingRoot {
 		return nil, nil, fmt.Errorf("source root %q is not a directory in revision %s", rel, sha)
 	}
 	return ids, paths, nil
