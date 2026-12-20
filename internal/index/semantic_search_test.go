@@ -34,11 +34,9 @@ func TestSearchWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := local.Query(ctx, "quasar")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := SemanticSearchRequest{Query: query, Limit: 1}
+	request := SemanticSearchRequest{Query: func(ctx context.Context) ([]float32, error) {
+		return local.Query(ctx, "quasar")
+	}, Limit: 1}
 	tree, err := source.ScanWorktree(ctx, repo, store.Selection)
 	if err != nil {
 		t.Fatal(err)
@@ -154,11 +152,11 @@ func TestSearchRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := local.Query(ctx, "quasar")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := SemanticSearchRequest{Query: query, Limit: 1}
+	queryCalls := 0
+	request := SemanticSearchRequest{Query: func(ctx context.Context) ([]float32, error) {
+		queryCalls++
+		return local.Query(ctx, "quasar")
+	}, Limit: 1}
 	worktree, _, err := source.ResolveWorktreeSource(ctx, repo)
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +167,9 @@ func TestSearchRevision(t *testing.T) {
 	}
 	if _, _, _, err := store.SearchSemanticRevision(ctx, db, profile.Contract, addressA, shaA, request); err == nil {
 		t.Fatal("search without index succeeded")
+	}
+	if queryCalls != 0 {
+		t.Fatalf("search without index called query %d times", queryCalls)
 	}
 	if _, err := store.BuildSemanticBase(ctx, db, a, "", profile, embed); err != nil {
 		t.Fatal(err)
@@ -213,6 +214,9 @@ func TestSearchRevision(t *testing.T) {
 	}
 	best := "quasar quasar quasar quasar quasar\nquasar"
 	check("pinned B", resolvedCommit, shaB, CoverageExact, b, "a.md", best)
+	if queryCalls != 1 {
+		t.Fatalf("pinned search called query %d times", queryCalls)
+	}
 	check("resolved ref B", refAddress, refB, CoverageExact, b, "a.md", best)
 	request.Shown = source.ShownLines{"a.md": {{Start: 2, End: 2}}}
 	coverage, indexed, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request)
@@ -226,8 +230,12 @@ func TestSearchRevision(t *testing.T) {
 	check("ref C before advance", resolvedRef, shaC, CoverageStale, b, "z.md", "quasar distant")
 	changedPolicy := store
 	changedPolicy.MaxFileBytes--
+	beforePolicy := queryCalls
 	if _, _, _, err := changedPolicy.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request); err == nil {
 		t.Fatal("exact search with changed selection succeeded")
+	}
+	if queryCalls != beforePolicy {
+		t.Fatalf("search with changed selection called query %d times", queryCalls-beforePolicy)
 	}
 	if _, err := store.AdvanceSemanticBase(ctx, db, c, "", profile, embed); err != nil {
 		t.Fatal(err)
