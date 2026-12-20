@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strings"
 )
 
@@ -29,10 +28,18 @@ type Contract struct {
 }
 
 type Profile struct {
-	Contract       Contract
-	MaxTokens      int
-	BatchTokens    int
-	AllowEmbedding bool
+	Contract    Contract
+	Reranker    *RerankerOptions
+	MaxTokens   int
+	BatchTokens int
+	AllowVoyage bool
+}
+
+type RerankerOptions struct {
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	Endpoint       string `json:"endpoint"`
+	CandidateLimit int    `json:"candidate_limit"`
 }
 
 func (c Contract) ID() string {
@@ -50,12 +57,13 @@ func ParseProfile(data []byte) (Profile, error) {
 			DeploymentRevision json.RawMessage `json:"deployment_revision"`
 			Endpoint           json.RawMessage `json:"endpoint"`
 		} `json:"embedder"`
+		Reranker       *RerankerOptions `json:"reranker"`
 		CharsPerToken  int              `json:"chars_per_token"`
 		TextChunkLines int              `json:"text_chunk_lines"`
 		Code           CodeChunkOptions `json:"code"`
 		MaxTokens      int              `json:"max_tokens"`
 		BatchTokens    int              `json:"batch_tokens"`
-		AllowEmbedding bool             `json:"allow_embedding"`
+		AllowVoyage    bool             `json:"allow_voyage"`
 	}{
 		CharsPerToken: 4, TextChunkLines: 50,
 		Code:      CodeChunkOptions{MaxChunkSize: 1500, OverlapLines: 10, ContextMode: "full", SiblingDetail: "signatures"},
@@ -88,14 +96,24 @@ func ParseProfile(data []byte) (Profile, error) {
 			strings.TrimSpace(model) == "" || strings.TrimSpace(revision) == "" {
 			return Profile{}, fmt.Errorf("voyageai requires model, deployment_revision and endpoint")
 		}
-		u, err := url.Parse(endpoint)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-			return Profile{}, fmt.Errorf("endpoint must be a final HTTPS embedding address")
+		if endpoint != VoyageEmbeddingsEndpoint {
+			return Profile{}, fmt.Errorf("invalid voyageai embeddings endpoint")
 		}
 		embedder.Protocol, embedder.Model = "voyage-embeddings-v1", model
 		embedder.DeploymentRevision, embedder.Endpoint = revision, endpoint
 	default:
 		return Profile{}, fmt.Errorf("unknown embedder provider %q", e.Provider)
+	}
+	if settings.Reranker == nil {
+		if e.Provider == "voyageai" {
+			return Profile{}, fmt.Errorf("voyageai embedder requires reranker")
+		}
+	} else {
+		r := settings.Reranker
+		if r.Provider != "voyageai" || strings.TrimSpace(r.Model) == "" ||
+			r.Endpoint != VoyageRerankEndpoint || r.CandidateLimit < 1 || r.CandidateLimit > 1000 {
+			return Profile{}, fmt.Errorf("invalid reranker configuration")
+		}
 	}
 	code := settings.Code
 	if settings.CharsPerToken <= 0 || settings.TextChunkLines <= 0 ||
@@ -115,6 +133,6 @@ func ParseProfile(data []byte) (Profile, error) {
 			TextAlgorithm: "text-line-groups-v1", TextChunkLines: settings.TextChunkLines,
 			CodeAlgorithm: "code-chunk-0.1.14", Code: code,
 		},
-		MaxTokens: settings.MaxTokens, BatchTokens: settings.BatchTokens, AllowEmbedding: settings.AllowEmbedding,
+		Reranker: settings.Reranker, MaxTokens: settings.MaxTokens, BatchTokens: settings.BatchTokens, AllowVoyage: settings.AllowVoyage,
 	}, nil
 }

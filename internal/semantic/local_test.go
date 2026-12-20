@@ -160,7 +160,7 @@ func TestLocalTermsMatchWords(t *testing.T) {
 }
 
 func TestLocalTermsRemoteProtocol(t *testing.T) {
-	profile, err := ParseProfile([]byte(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"m","deployment_revision":"r","endpoint":"https://example.invalid/embed"}}`))
+	profile, err := ParseProfile([]byte(`{"embedder":{"provider":"voyageai","dimensions":64,"model":"m","deployment_revision":"r","endpoint":"https://api.voyageai.com/v1/embeddings"},"reranker":{"provider":"voyageai","model":"r","endpoint":"https://api.voyageai.com/v1/rerank","candidate_limit":30}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
