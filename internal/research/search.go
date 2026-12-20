@@ -100,7 +100,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		if strings.TrimSpace(q.Question) != "" {
 			words = questionWords(q.Question, before, g)
 		}
-		result.Hits = firstScreen(left, right, q.Worktree, words)
+		result.Hits = firstScreen(left, right, q.Worktree, words, false)
 		return result, nil
 	}
 	groups := make(map[End]*candidate)
@@ -133,7 +133,7 @@ func Search(ctx context.Context, q Query, store index.Store) (Result, error) {
 		return Result{}, err
 	}
 	excludeShownAddresses(groups, q.Shown)
-	result.Hits = firstScreen(nil, groups, q.Worktree, words)
+	result.Hits = firstScreen(nil, groups, q.Worktree, words, phraseQuestion(q) && !q.Local)
 	return result, nil
 }
 
@@ -222,12 +222,12 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 			if e.Kind != "calls" {
 				continue
 			}
-			if exact[e.From] && !q.Local {
+			if exact[e.From] && !q.Local && !phraseQuestion(q) {
 				names = append(names, g.Nodes[e.To].Name)
 			}
 			if exact[e.To] {
 				addGraphEdge(groups, sha, g, e, e.From, 0)
-				if !q.Local {
+				if !q.Local && !phraseQuestion(q) {
 					names = append(names, g.Nodes[e.From].Name)
 				}
 			}
@@ -273,6 +273,11 @@ func graphCandidates(q Query, sha string, g *graph.Graph) (map[End]*candidate, s
 		}
 	}
 	return groups, semanticQuestion, words
+}
+
+func phraseQuestion(q Query) bool {
+	return q.Before == "" && len(q.Paths) == 0 && len(q.Symbols) == 0 &&
+		q.Relation == "" && q.Direction == "" && len(strings.Fields(q.Question)) >= 2
 }
 
 func addCandidate(groups map[End]*candidate, sha string, end End, endLine, rank int, reason Reason) {
@@ -404,7 +409,7 @@ type candidate struct {
 	reasons []Reason
 }
 
-func firstScreen(before, after map[End]*candidate, worktree bool, words []questionWord) []Hit {
+func firstScreen(before, after map[End]*candidate, worktree bool, words []questionWord, semanticFirst bool) []Hit {
 	type sidedCandidate struct {
 		*candidate
 		before bool
@@ -430,6 +435,9 @@ func firstScreen(before, after map[End]*candidate, worktree bool, words []questi
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
+		if semanticFirst && a.score != b.score {
+			return a.score > b.score
+		}
 		if a.rank != b.rank {
 			return a.rank > b.rank
 		}

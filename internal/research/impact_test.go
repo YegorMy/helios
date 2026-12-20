@@ -121,7 +121,7 @@ func TestImpactCandidates(t *testing.T) {
 		left[render].reasons = append(left[render].reasons, reason)
 		allowedLeft = append(allowedLeft, reason)
 	}
-	hits := firstScreen(left, right, false, nil)
+	hits := firstScreen(left, right, false, nil, false)
 	data, _ := json.Marshal(hits)
 	var renders []Hit
 	var git, similarity, reservedLeft bool
@@ -174,7 +174,7 @@ func TestImpactCandidates(t *testing.T) {
 	t.Logf("comparison: %d hits, %d JSON characters; render A then B", len(hits), utf8.RuneCount(data))
 
 	sameLeft, sameRight := impactCandidates(changes[1:2], nil, nil, revision, revision)
-	sameHits := firstScreen(sameLeft, sameRight, true, nil)
+	sameHits := firstScreen(sameLeft, sameRight, true, nil, false)
 	var replacement []Hit
 	for _, hit := range sameHits {
 		if hit.Path == "client.js" && hit.Line == 5 {
@@ -194,7 +194,7 @@ func TestImpactCandidates(t *testing.T) {
 			addCandidate(a, revision, End{Path: fmt.Sprintf("a%d", i)}, 0, 2, Reason{Source: "git", Kind: "deleted"})
 		}
 		addCandidate(b, revision, End{Path: "z"}, 0, 2, Reason{Source: "git", Kind: "added"})
-		got := firstScreen(a, b, false, nil)
+		got := firstScreen(a, b, false, nil, false)
 		if len(got) != 6 || got[5].Path != "z" {
 			t.Fatalf("missing git side: %+v", got)
 		}
@@ -216,8 +216,8 @@ func TestImpactCandidates(t *testing.T) {
 			r.CallLine = 100 + i
 			a[render].reasons = append(a[render].reasons, r)
 		}
-		baseline := firstScreen(a, b, false, nil)
-		if other := firstScreen(a, b, false, questionWords("unknown", &before, &after)); !reflect.DeepEqual(baseline, other) {
+		baseline := firstScreen(a, b, false, nil, false)
+		if other := firstScreen(a, b, false, questionWords("unknown", &before, &after), false); !reflect.DeepEqual(baseline, other) {
 			t.Fatalf("unmatched question changed selection: %+v", other)
 		}
 		for _, hit := range baseline {
@@ -228,7 +228,7 @@ func TestImpactCandidates(t *testing.T) {
 			}
 		}
 		words := questionWords("Что изменилось для pkg.historyGoalFor?", &before, &after)
-		got := firstScreen(a, b, false, words)
+		got := firstScreen(a, b, false, words, false)
 		data, _ := json.Marshal(got)
 		found := map[string]bool{}
 		for _, hit := range got {
@@ -258,13 +258,13 @@ func TestImpactCandidates(t *testing.T) {
 			addCandidate(a, "before-sha", End{Path: fmt.Sprintf("caller%02d.js", i), Symbol: "caller", Line: 1},
 				0, 4, Reason{Source: "graph", Kind: "calls", From: &End{Symbol: "caller"}, To: &End{Symbol: "format"}, CallLine: 2})
 		}
-		baseline := firstScreen(a, b, false, nil)
+		baseline := firstScreen(a, b, false, nil, false)
 		for _, hit := range baseline {
 			if hit.Symbol == "historyGoalFor" || hit.Symbol == "historyGoalForExtra" {
 				t.Fatalf("test does not create address pressure: %+v", baseline)
 			}
 		}
-		got := firstScreen(a, b, false, questionWords("Что изменилось для historyGoalFor?", &old, nil))
+		got := firstScreen(a, b, false, questionWords("Что изменилось для historyGoalFor?", &old, nil), false)
 		data, _ := json.Marshal(got)
 		found := false
 		for _, hit := range got {
@@ -292,7 +292,7 @@ func TestImpactCandidates(t *testing.T) {
 			}
 			addCandidate(a, "before-sha", from, 0, 4, Reason{Source: "graph", Kind: "calls", From: &from, To: &to, Change: change})
 		}
-		got := firstScreen(a, b, false, questionWords("wanted", nil))
+		got := firstScreen(a, b, false, questionWords("wanted", nil), false)
 		for _, hit := range got {
 			if hit.Symbol == "wanted" {
 				t.Fatalf("unchanged call displaced changed call: %+v", got)
@@ -306,7 +306,7 @@ func TestImpactCandidates(t *testing.T) {
 			from := End{Path: fmt.Sprintf("other%02d.js", i), Symbol: "other", Line: 1}
 			addCandidate(a, "before-sha", from, 0, 4, Reason{Source: "graph", Kind: "calls", From: &from, To: &End{Symbol: "target"}})
 		}
-		got = firstScreen(a, b, false, questionWords("wanted", nil))
+		got = firstScreen(a, b, false, questionWords("wanted", nil), false)
 		found := false
 		for _, hit := range got {
 			found = found || hit.Symbol == "wanted"

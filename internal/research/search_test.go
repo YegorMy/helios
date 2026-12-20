@@ -45,7 +45,7 @@ func fixture() *graph.Graph {
 
 func search(t *testing.T, q Query) Result {
 	t.Helper()
-	return Result{Hits: firstScreen(nil, graphHits(q, revision, fixture()), false, nil)}
+	return Result{Hits: firstScreen(nil, graphHits(q, revision, fixture()), false, nil, false)}
 }
 
 func graphHits(q Query, sha string, g *graph.Graph) map[End]*candidate {
@@ -91,6 +91,113 @@ func TestSemanticQuestion(t *testing.T) {
 	t.Logf("Price -> %q; nearest: %s", question, matches[0].Occurrence.Text)
 }
 
+func TestPhraseSearch(t *testing.T) {
+	question := "notification dispatch of run notifications: send failure, record result, retry/backoff, next notification"
+	g := &graph.Graph{Nodes: []graph.Node{
+		{File: "run.go", Name: "Run", Type: "function", Line: 1},
+		{File: "run2.go", Name: "Run", Type: "function", Line: 2},
+		{File: "caller.go", Name: "Caller", Type: "function", Line: 3},
+	}, Edges: []graph.Edge{{From: 2, To: 0, Kind: "calls", CallLine: 4}}}
+	groups, text, words := graphCandidates(Query{Question: question}, revision, g)
+	if text != question {
+		t.Fatalf("semantic question %q", text)
+	}
+	var matches []semantic.Match
+	for i, score := range []float64{0.9, 0.8, 0.8, 0.6, 0.5} {
+		matches = append(matches, semantic.Match{Occurrence: semantic.Occurrence{
+			Path: fmt.Sprintf("similar%d.go", i), StartLine: 1, EndLine: 2,
+		}, Score: score})
+	}
+	addSemanticMatches(groups, revision, matches, g)
+	hits := firstScreen(nil, groups, false, words, true)
+	data, _ := json.Marshal(hits)
+	want := []string{"similar0.go", "similar1.go", "similar2.go", "similar3.go", "run.go", "caller.go"}
+	if len(hits) != len(want) || utf8.RuneCount(data) > 3000 {
+		t.Fatalf("hits=%+v chars=%d", hits, utf8.RuneCount(data))
+	}
+	for i, hit := range hits {
+		if hit.Path != want[i] {
+			t.Fatalf("hits=%+v", hits)
+		}
+		kind := "similarity"
+		if i == 4 {
+			kind = "definition"
+		}
+		if i == 5 {
+			kind = "calls"
+		}
+		if len(hit.Reasons) != 1 || hit.Reasons[0].Kind != kind {
+			t.Fatalf("reasons=%+v", hit.Reasons)
+		}
+	}
+	if hits[5].Reasons[0].To.Symbol != "Run" || hits[5].Reasons[0].CallLine != 4 {
+		t.Fatalf("call=%+v", hits[5])
+	}
+	excludeShownAddresses(groups, source.ShownLines{"similar0.go": {{Start: 1, End: 1}}})
+	for _, hit := range firstScreen(nil, groups, false, words, true) {
+		if hit.Path == "similar0.go" {
+			t.Fatalf("shown hit=%+v", hit)
+		}
+	}
+	graphOnly, _, words := graphCandidates(Query{Question: question}, revision, g)
+	if got, old := firstScreen(nil, graphOnly, false, words, true), firstScreen(nil, graphOnly, false, words, false); !reflect.DeepEqual(got, old) || len(got) == 0 {
+		t.Fatalf("graph-only got=%+v old=%+v", got, old)
+	}
+	addCandidate(graphOnly, revision, End{Path: "patch.go", Line: 1}, 0, 0, Reason{Source: "patch", Kind: "mention"})
+	addSemanticMatches(graphOnly, revision, matches, g)
+	found := false
+	for _, hit := range firstScreen(nil, graphOnly, true, words, true) {
+		for _, reason := range hit.Reasons {
+			found = found || reason.Source == "patch" && reason.Kind == "mention"
+		}
+	}
+	if !found {
+		t.Fatal("patch mention not reserved")
+	}
+
+	for _, tc := range []struct {
+		q    Query
+		want bool
+	}{
+		{Query{Question: "run"}, false}, {Query{Question: " Cart.Total? "}, false},
+		{Query{Question: "run\t?"}, true}, {Query{Question: "Кто вызывает Cart.Total?"}, true},
+		{Query{Question: "run now", Paths: []string{"a"}}, false},
+		{Query{Question: "run now", Symbols: []string{"Run"}}, false},
+		{Query{Question: "run now", Relation: "calls", Direction: "incoming"}, false},
+		{Query{Question: "run now", Before: revision}, false},
+	} {
+		if got := phraseQuestion(tc.q); got != tc.want {
+			t.Errorf("phraseQuestion(%+v)=%v", tc.q, got)
+		}
+	}
+}
+
+func TestPhraseCartCallers(t *testing.T) {
+	g := fixture()
+	g.Nodes = append(g.Nodes, graph.Node{File: "checkout.go", Name: "Checkout", Type: "function", Line: 1})
+	g.Edges = append(g.Edges, graph.Edge{From: len(g.Nodes) - 1, To: 5, Kind: "calls", CallLine: 2})
+	groups, text, words := graphCandidates(Query{Question: "Кто вызывает Cart.Total?"}, revision, g)
+	if text != "Кто вызывает Cart.Total?" {
+		t.Fatal(text)
+	}
+	var matches []semantic.Match
+	for i := 0; i < 6; i++ {
+		matches = append(matches, semantic.Match{Occurrence: semantic.Occurrence{Path: fmt.Sprintf("similar%d.go", i), StartLine: 1}, Score: 1 - float64(i)/10})
+	}
+	addSemanticMatches(groups, revision, matches, g)
+	hits := firstScreen(nil, groups, false, words, true)
+	definition, call := false, false
+	for _, hit := range hits {
+		for _, reason := range hit.Reasons {
+			definition = definition || hit.Symbol == "Total" && reason.Kind == "definition"
+			call = call || reason.Kind == "calls" && reason.To.Symbol == "Total"
+		}
+	}
+	if !definition || !call {
+		t.Fatalf("hits=%+v", hits)
+	}
+}
+
 func TestSemanticCallers(t *testing.T) {
 	g := fixture()
 	groups, _, _ := graphCandidates(Query{Question: "расчёт стоимости"}, revision, g)
@@ -105,7 +212,7 @@ func TestSemanticCallers(t *testing.T) {
 			{Source: "graph", Kind: "calls", From: &End{Path: "pkg/total.go", Symbol: "Total", Line: 10}, To: &End{Path: "pkg/price.go", Symbol: "Price", Line: 3}, CallLine: 16},
 		}},
 	}
-	if hits := firstScreen(nil, groups, false, nil); !reflect.DeepEqual(hits, want) {
+	if hits := firstScreen(nil, groups, false, nil, false); !reflect.DeepEqual(hits, want) {
 		t.Fatalf("got %+v, want %+v", hits, want)
 	}
 
@@ -139,7 +246,7 @@ func TestSemanticCallers(t *testing.T) {
 		})
 	}
 	addSemanticMatches(groups, revision, matches, g)
-	hits := firstScreen(nil, groups, false, words)
+	hits := firstScreen(nil, groups, false, words, false)
 	data, _ := json.Marshal(hits)
 	wantEnds := []End{
 		{Path: "target.go", Symbol: "Target", Line: 1},
@@ -159,7 +266,7 @@ func TestSemanticCallers(t *testing.T) {
 		t.Fatalf("mixed hits=%+v, chars=%d", hits, utf8.RuneCount(data))
 	}
 	excludeShownAddresses(groups, map[string][]source.LineRange{"z.go": {{Start: 4, End: 4}}})
-	for _, hit := range firstScreen(nil, groups, false, words) {
+	for _, hit := range firstScreen(nil, groups, false, words, false) {
 		if hit.Path == "z.go" {
 			t.Fatalf("shown address returned: %+v", hit)
 		}
@@ -235,7 +342,7 @@ func TestSearchDefinitionsAndCalls(t *testing.T) {
 		{"MAIN.GO.", []End{{Path: "symbols.go", Symbol: "main.goHelper", Line: 7}, {Path: "cmd/tool/main.go"}}},
 	} {
 		t.Run(tc.question, func(t *testing.T) {
-			hits := firstScreen(nil, graphHits(Query{Question: tc.question}, revision, g), false, nil)
+			hits := firstScreen(nil, graphHits(Query{Question: tc.question}, revision, g), false, nil, false)
 			var got []End
 			for _, hit := range hits {
 				got = append(got, End{Path: hit.Path, Symbol: hit.Symbol, Line: hit.Line})
@@ -340,7 +447,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	addCandidate(mentions, revision, End{Path: "definition.go", Symbol: "Price", Line: 1}, 0, 3, Reason{Source: "graph", Kind: "definition"})
 	addCandidate(mentions, revision, End{Path: "call.go", Symbol: "Caller", Line: 1}, 0, 0, Reason{Source: "graph", Kind: "calls", To: &End{Symbol: "Price"}})
 	addCandidate(mentions, revision, End{Path: "similar.go", Line: 1}, 0, 0, Reason{Source: "semantic", Kind: "similarity"})
-	selected := firstScreen(nil, mentions, true, questionWords("Price"))
+	selected := firstScreen(nil, mentions, true, questionWords("Price"), false)
 	counts := make(map[string]int)
 	for _, hit := range selected {
 		for _, reason := range hit.Reasons {
@@ -354,14 +461,14 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 9; i >= 0; i-- {
 		g.Nodes = append(g.Nodes, graph.Node{File: fmt.Sprintf("путь/%02d.go", i), Name: "Price", Type: "function", Line: i + 1})
 	}
-	hits := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil)
+	hits := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil, false)
 	if len(hits) != 6 || hits[0].Path != "путь/00.go" || hits[5].Path != "путь/05.go" {
 		t.Fatalf("%+v", hits)
 	}
 	for i, j := 0, len(g.Nodes)-1; i < j; i, j = i+1, j-1 {
 		g.Nodes[i], g.Nodes[j] = g.Nodes[j], g.Nodes[i]
 	}
-	again := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil)
+	again := firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}}, revision, g), false, nil, false)
 	if !reflect.DeepEqual(hits, again) {
 		t.Fatalf("order changed: %+v", again)
 	}
@@ -374,7 +481,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.Edges = append(g.Edges, graph.Edge{From: 1, To: 0, Kind: "calls", CallLine: i + 3})
 	}
-	hits = firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g), false, nil)
+	hits = firstScreen(nil, graphHits(Query{Symbols: []string{"Price"}, Relation: "calls", Direction: "incoming"}, revision, g), false, nil, false)
 	data, _ := json.Marshal(hits)
 	if len(hits) != 1 || len(hits[0].Reasons) == 0 || len(hits[0].Reasons) >= 8 || utf8.RuneCount(data) > 3000 || len(data) <= 3000 {
 		t.Fatalf("hits %d, reasons %+v, chars %d, bytes %d", len(hits), hits, utf8.RuneCount(data), len(data))
@@ -390,7 +497,7 @@ func TestFirstScreenLimitsAndOrder(t *testing.T) {
 		Occurrence: semantic.Occurrence{Path: "notes.md", StartLine: 4, EndLine: 6},
 		Score:      0.9,
 	}}, g)
-	hits = firstScreen(nil, groups, false, words)
+	hits = firstScreen(nil, groups, false, words, false)
 	data, _ = json.Marshal(hits)
 	want := []End{
 		{Path: "other/price.go", Symbol: "Price", Line: 7},
