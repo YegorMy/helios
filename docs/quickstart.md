@@ -65,16 +65,18 @@ CBM уже не нужен.
 после передачи запроса. Для определения передай точное имя с учётом регистра:
 
 ```sh
-printf '%s\n' '{"symbols":["Price"]}' |
+printf '%s\n' '{"symbol":"Price"}' |
   "$demo/helios" graph --repo "$repo"
 ```
 
 В `hits` найди определение `Price`: `price.go`, строка 3. Теперь спроси,
-**кто вызывает Price**. Путь от корня репозитория в `paths` уточняет,
-какая именно `Price` нужна:
+**кто вызывает Price**. Если имена совпадают, укажи ещё и `path` —
+путь от корня репозитория к файлу **определения**, а не вызова.
+Оба поля — строки. Например, для `example.Price` в Go передай имя
+из объявления без префикса пакета:
 
 ```sh
-printf '%s\n' '{"paths":["price.go"],"symbols":["Price"],"relation":"calls","direction":"incoming"}' |
+printf '%s\n' '{"path":"price.go","symbol":"Price","relation":"calls","direction":"incoming"}' |
   "$demo/helios" graph --repo "$repo"
 ```
 
@@ -83,7 +85,7 @@ printf '%s\n' '{"paths":["price.go"],"symbols":["Price"],"relation":"calls","dir
 связи с другого конца: **кого вызывает Total**?
 
 ```sh
-printf '%s\n' '{"symbols":["Total"],"relation":"calls","direction":"outgoing"}' |
+printf '%s\n' '{"symbol":"Total","relation":"calls","direction":"outgoing"}' |
   "$demo/helios" graph --repo "$repo"
 ```
 
@@ -91,6 +93,7 @@ printf '%s\n' '{"symbols":["Total"],"relation":"calls","direction":"outgoing"}' 
 не меняется: `from` — `Total`, `to` — `Price`. Для импортов файлов используй
 `imports` или `imports_via_reexport`, для вложенности — `contains`.
 Указывай `relation` и `direction` вместе. Без них граф ищет сами узлы.
+Например, `{"path":"price.go"}` покажет файл и определения в нём.
 Чтобы все запросы относились к одному коммиту даже при смене ветки,
 передай SHA из `index` в поле `revision` каждого запроса.
 
@@ -441,8 +444,8 @@ printf '{"before":"%s","worktree":true}\n' "$before" |
 одна строка, удаление другой можно пропустить. После смены CBM повтори
 `index` с нужным `--revision` для каждого снимка и сверь изменения с патчем.
 
-Для сравнения достаточно `before` с полным SHA. Не добавляй `paths`,
-`symbols`, `relation` или `direction`. Уже прочитанные строки передавай
+Для сравнения достаточно `before` с полным SHA. Не добавляй `path`,
+`symbol`, `relation` или `direction`. Уже прочитанные строки передавай
 раздельно: `before_shown` для исходного коммита, `shown` для цели.
 
 Если нужный вызов не поместился, запроси его отдельно по имени функции

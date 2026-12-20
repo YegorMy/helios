@@ -34,7 +34,8 @@ Cleanup prints a plan. Only --execute applies it.
 
 Index a Git commit (default: HEAD). Vector and graph read one JSON object from stdin. Neither builds an index.
   vector: find behavior with {"question":"Where is the total price calculated?"}. VoyageAI reranks matches and may incur charges.
-  graph: find definitions with {"symbols":["Price"]}. Add "relation":"calls","direction":"incoming" for callers or "outgoing" for callees. No models.
+  graph: find definitions by symbol or path. For shop.Price use {"symbol":"Price","path":"shop/price.go"}.
+         Add "relation":"calls","direction":"incoming" for callers or "outgoing" for callees. No models.
 Prepare the semantic base at base_ref using the configured embedder. For code, pass the supplied code-chunk index.mjs.
 Watch the configured base and selected worktrees until interrupted. Prints JSON lines.
 MCP serves vector_search and graph_search over stdio.

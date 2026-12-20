@@ -139,7 +139,7 @@ esac
 		}
 		return result
 	}
-	unavailable := query(`{"symbols":["Run"]}`)
+	unavailable := query(`{"symbol":"Run"}`)
 	if unavailable.Graph.Reason != "not_indexed" || unavailable.Hits == nil || len(unavailable.Hits) != 0 {
 		t.Fatalf("unindexed: %+v", unavailable)
 	}
@@ -152,12 +152,12 @@ esac
 			t.Fatalf("index %s: %s %v", rev, out, err)
 		}
 	}
-	definition := query(`{"symbols":["Run"],"revision":"` + first + `"}`)
+	definition := query(`{"symbol":"Run","revision":"` + first + `"}`)
 	if definition.Graph.Revision != first || len(definition.Hits) != 1 || definition.Hits[0].Symbol != "Run" {
 		t.Fatalf("definition: %+v", definition)
 	}
 	for _, tc := range []struct{ symbol, direction, want string }{{"Run", "incoming", "Start"}, {"Start", "outgoing", "Run"}} {
-		got := query(`{"symbols":["` + tc.symbol + `"],"relation":"calls","direction":"` + tc.direction + `","revision":"` + first + `"}`)
+		got := query(`{"symbol":"` + tc.symbol + `","path":"app.go","relation":"calls","direction":"` + tc.direction + `","revision":"` + first + `"}`)
 		if len(got.Hits) != 1 || got.Hits[0].Symbol != tc.want || len(got.Hits[0].Reasons) != 1 || got.Hits[0].Reasons[0].CallLine != 5 {
 			t.Fatalf("%s: %+v", tc.direction, got)
 		}
@@ -177,11 +177,11 @@ esac
 		t.Fatalf("comparison reasons: %+v", comparison)
 	}
 	write("package app\n\nfunc Start() {}\n")
-	work := query(`{"symbols":["Run"],"worktree":true}`)
+	work := query(`{"symbol":"Run","worktree":true}`)
 	if work.Graph.Status != "stale" || len(work.Hits) != 0 {
 		t.Fatalf("worktree: %+v", work)
 	}
-	if got := query(`{"symbols":["Run"]}`); got.Graph.Revision != head || len(got.Hits) != 1 {
+	if got := query(`{"symbol":"Run"}`); got.Graph.Revision != head || len(got.Hits) != 1 {
 		t.Fatalf("HEAD: %+v", got)
 	}
 	workComparison := query(`{"before":"` + head + `","worktree":true,"before_shown":{"app.go":[{"start":3,"end":3}]}}`)
@@ -189,9 +189,10 @@ esac
 		t.Fatalf("worktree comparison: %+v", workComparison)
 	}
 	for _, tc := range []struct{ command, input string }{
-		{"graph", ""}, {"graph", "{} {}"}, {"graph", `{"symbols":["Run"],"question":"Run"}`},
-		{"graph", `{"symbols":["Run"],"local":true}`}, {"graph", `{"symbols":["Run"],"revison":"HEAD"}`},
-		{"vector", `{"question":"Run","symbols":["Run"]}`}, {"vector", `{"question":"Run"} {}`},
+		{"graph", ""}, {"graph", "{} {}"}, {"graph", `{"symbol":"Run","question":"Run"}`},
+		{"graph", `{"symbol":"Run","local":true}`}, {"graph", `{"symbol":"Run","revison":"HEAD"}`},
+		{"graph", `{"symbols":"Run","paths":["app.go"]}`},
+		{"vector", `{"question":"Run","symbol":"Run"}`}, {"vector", `{"question":"Run"} {}`},
 	} {
 		if out, err := invoke(tc.command, tc.input); err == nil || out != "" {
 			t.Errorf("%s %s: %q %v", tc.command, tc.input, out, err)

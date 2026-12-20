@@ -24,7 +24,7 @@ func New(vector func(context.Context, research.VectorQuery) (research.VectorResu
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "graph_search",
-		Description: "Find definitions by exact symbols or repo-relative paths (arrays), or follow one edge without models. Who calls Price? {\"symbols\":[\"Price\"],\"relation\":\"calls\",\"direction\":\"incoming\"}. What does Total call? {\"symbols\":[\"Total\"],\"relation\":\"calls\",\"direction\":\"outgoing\"}. Also imports, imports_via_reexport, contains. Default HEAD; choose revision, full ref or worktree=true. To compare instead, pass before (full SHA) without navigation. shown/before_shown skip seen lines (1-based, inclusive).",
+		Description: `Find definitions by symbol or path, or follow one edge without models. Use both to distinguish namesakes. Who calls shop.Price? {"symbol":"Price","path":"shop/price.go","relation":"calls","direction":"incoming"}. What does Total call? {"symbol":"Total","relation":"calls","direction":"outgoing"}. Also imports, imports_via_reexport, contains. Default HEAD; choose revision, full ref or worktree=true. To compare instead, pass before (full SHA) without navigation. shown/before_shown skip seen lines (1-based, inclusive).`,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, query research.GraphQuery) (*mcp.CallToolResult, research.GraphResult, error) {
 		result, err := graph(ctx, query)
 		if err != nil {
