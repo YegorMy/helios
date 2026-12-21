@@ -11,6 +11,7 @@ import tempfile
 if sys.version_info < (3, 11):
     sys.exit("Helios installer requires Python 3.11+")
 import tomllib
+import drey_service
 
 HOME = Path.home()
 ROOT = HOME / ".local/libexec/helios-managed"
@@ -42,6 +43,8 @@ def options():
     p.add_argument("--all", action="store_true", help="all languages and code-chunk; MCP is opt-in")
     p.add_argument("--languages", default="", help="comma separated: " + ",".join(SERVERS))
     p.add_argument("--vector", action="store_true", help="install code-chunk (no indexing)")
+    p.add_argument("--service", action="store_true",
+                   help="start Drey at login via launchd or systemd --user")
     p.add_argument("--mcp", default="", help="comma separated: " + ",".join(CLIENTS))
     p.add_argument("--repo", help="trusted Git project for MCP (default: invocation directory)")
     p.add_argument("--cli-only", action="store_true", help="no interactive questions")
@@ -49,6 +52,8 @@ def options():
     if len(sys.argv) == 1:
         print("Helios CLI + stdio MCP. Leave selections blank to skip.")
         a.languages = input("Languages (go,rust,python,typescript): ").strip()
+        if a.languages:
+            a.service = input("Run Drey as a login service for this user? [y/N] ").lower() == "y"
         a.vector = input("Install code-chunk for vector search? [y/N] ").lower() == "y"
         a.mcp = input("Clients (claude,codex,desktop,cursor,vscode,opencode): ").strip()
         if a.mcp:
@@ -67,6 +72,8 @@ def options():
         p.error("--cli-only cannot be combined with components")
     if a.all:
         langs = list(SERVERS)
+    if a.service and not langs:
+        p.error("--service requires --languages or --all")
     repo = None
     if clients:
         repo = sp.check_output(["git", "rev-parse", "--show-toplevel"], text=True,
@@ -74,7 +81,8 @@ def options():
         if "desktop" in clients and sys.platform != "darwin":
             p.error("Claude Desktop automatic configuration is macOS only")
     return dict(source=str(Path(__file__).resolve().parents[1]), languages=langs,
-                vector=a.vector or a.all, clients=clients, repo=repo)
+                vector=a.vector or a.all, clients=clients, repo=repo,
+                service=a.service)
 
 
 def build_drey(stage):
@@ -109,7 +117,7 @@ def servers(languages):
     return commands
 
 
-def configure(commands):
+def configure(commands, service=False):
     lines = ["[daemon]", "idle_timeout_secs = 150", "max_backends = 4"]
     for lang, path in commands.items():
         name = "pyright" if lang == "python" else "typescript" if lang == "typescript" else SERVERS[lang]
@@ -122,7 +130,8 @@ def configure(commands):
                   "typescript": ['npm_config_offline = "true"']}.get(lang, [])
     toml = ROOT / "drey.toml"
     toml.write_text("\n".join(lines) + "\n")
-    cfg = dict(drey=str(ROOT / "drey"), config=str(toml), runtime_dir=str(HOME / ".hl-run"))
+    runtime = HOME / (".hl-svc" if service else ".hl-run")
+    cfg = dict(drey=str(ROOT / "drey"), config=str(toml), runtime_dir=str(runtime))
     write(CONFIG, cfg)
     return cfg
 
@@ -131,7 +140,10 @@ def client(name, repo, remove=False, created=False):
     args = ["mcp", "--repo", str(repo)]
     if name == "claude":
         if remove:
-            run("claude", "mcp", "remove", "--scope", "local", "helios", cwd=repo)
+            try:
+                run("claude", "mcp", "remove", "--scope", "local", "helios", cwd=repo)
+            except (FileNotFoundError, sp.CalledProcessError) as exc:
+                print(f"Could not remove Claude registration in {repo}: {exc}", file=sys.stderr)
         else:
             run("claude", "mcp", "add", "--scope", "local", "--transport", "stdio",
                 "helios", "--", BIN, *args, cwd=repo)
@@ -189,13 +201,15 @@ def client(name, repo, remove=False, created=False):
     return created
 
 
-def doctor(state):
+def doctor(state, starting=False):
     run(BIN, "--help", stdout=sp.DEVNULL)
     print("OK CLI:", BIN)
     if state["languages"]:
         if read(CONFIG) != state["config"]:
             raise ValueError(f"machine settings differ: {CONFIG}")
         run(ROOT / "drey", "--version")
+        if state.get("service"):
+            drey_service.status(state["config"], starting)
         cfg = tomllib.loads((ROOT / "drey.toml").read_text())
         for name, server in cfg["server"].items():
             if not os.access(server["command"], os.X_OK):
@@ -212,6 +226,7 @@ def doctor(state):
 def install(state, update=False):
     src = Path(state["source"])
     langs = state["languages"]
+    service = state.get("service", False)
     if not update and (ROOT.exists() or BIN.exists() or BIN.is_symlink()):
         raise ValueError(f"existing installation: {ROOT} or {BIN}; use helios update or move it first")
     if langs and CONFIG.exists() and read(CONFIG) != state.get("config"):
@@ -219,6 +234,8 @@ def install(state, update=False):
     needs = ["git", "go"]
     if langs:
         needs += ["cargo", "rustc"]
+    if service:
+        drey_service.check_manager()
     if state["vector"] or {"python", "typescript"}.intersection(langs):
         needs += ["node", "npm"]
     if "claude" in state["clients"] and not update:
@@ -238,35 +255,39 @@ def install(state, update=False):
             run("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=chunk)
             run("node", chunk / "index.mjs", stdin=sp.DEVNULL)
         ROOT.mkdir(exist_ok=True)
-        try:
-            commands = servers(langs)
-        except Exception:
-            if not update:
-                shutil.rmtree(ROOT)
-            raise
         if langs:
+            if service and update:
+                drey_service.remove(state["config"])
             (stage / "drey").replace(ROOT / "drey")
-            state["config"] = configure(commands)
+            if not update:
+                try:
+                    state["config"] = configure(servers(langs), service)
+                except Exception:
+                    shutil.rmtree(ROOT)
+                    raise
         if state["vector"]:
             if (ROOT / "code-chunk").exists():
                 (ROOT / "code-chunk").rename(stage / "old")
             chunk.rename(ROOT / "code-chunk")
         (stage / "helios").replace(ROOT / "helios")
         shutil.copyfile(src / "tools/install.py", ROOT / "helios-install.py")
+        shutil.copyfile(src / "tools/drey_service.py", ROOT / "drey_service.py")
     BIN.parent.mkdir(parents=True, exist_ok=True)
     if not update:
         BIN.symlink_to(ROOT / "helios")
         requested, state["clients"] = state["clients"], []
         state["created"] = []
-        write(STATE, state)
+    write(STATE, state)
+    if service:
+        drey_service.start(state["config"])
+    if not update:
         for name in requested:
             print("Registering", name, "(on failure, helios uninstall removes completed steps)")
             if client(name, Path(state["repo"])):
                 state["created"].append(name)
             state["clients"].append(name)
             write(STATE, state)
-    write(STATE, state)
-    doctor(state)
+    doctor(state, starting=True)
     print("Add ~/.local/bin to PATH. No indexing or Voyage requests were made.")
 
 
@@ -283,6 +304,8 @@ def main():
         print("Rebuilding local checkout:", source, flush=True)
         run(sys.executable, source / "tools/install.py", "--rebuild-managed", cwd=source)
     elif action == "uninstall":
+        if state.get("service"):
+            drey_service.remove(state["config"])
         for name in list(state["clients"]):
             client(name, Path(state["repo"]), remove=True, created=name in state["created"])
             state["clients"].remove(name)

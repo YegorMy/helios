@@ -41,6 +41,20 @@ func TestLoadAndConfiguration(t *testing.T) {
 	}
 }
 
+func TestTypeScriptDefaults(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"", `{"tsserver":{"useSyntaxServer":"never"}}`},
+		{`{"disableAutomaticTypingAcquisition":true,"tsserver":{"logVerbosity":"off"}}`,
+			`{"disableAutomaticTypingAcquisition":true,"tsserver":{"logVerbosity":"off","useSyntaxServer":"never"}}`},
+		{`{"tsserver":{"useSyntaxServer":"auto"}}`, `{"tsserver":{"useSyntaxServer":"auto"}}`},
+	} {
+		got, err := typeScriptDefaults(json.RawMessage(tc.input))
+		if err != nil || string(got) != tc.want {
+			t.Errorf("options %q: got %s, %v; want %s", tc.input, got, err, tc.want)
+		}
+	}
+}
+
 func TestCapabilities(t *testing.T) {
 	for _, name := range []string{"pyright", "rust-analyzer", "gopls", "typescript"} {
 		caps := capabilities(name)

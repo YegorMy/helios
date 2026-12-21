@@ -76,7 +76,37 @@ func Load(raw json.RawMessage, server string) (Config, error) {
 	if !filepath.IsAbs(machine.Drey) || !filepath.IsAbs(machine.Config) || !filepath.IsAbs(machine.RuntimeDir) {
 		return Config{}, errors.New("lsp machine config requires absolute drey, config and runtime_dir")
 	}
-	return Config{machine.Drey, machine.Config, machine.RuntimeDir, server, timeout, project.Servers[server]}, nil
+	options := project.Servers[server]
+	if server == "typescript" {
+		options.InitializationOptions, err = typeScriptDefaults(options.InitializationOptions)
+		if err != nil {
+			return Config{}, fmt.Errorf("typescript initialization_options: %w", err)
+		}
+	}
+	return Config{machine.Drey, machine.Config, machine.RuntimeDir, server, timeout, options}, nil
+}
+
+// During project loading the syntax server can answer references and definition
+// using only open files. Use the semantic server unless the project opts out.
+func typeScriptDefaults(raw json.RawMessage) (json.RawMessage, error) {
+	options := make(map[string]json.RawMessage)
+	if len(raw) != 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &options); err != nil {
+			return nil, err
+		}
+	}
+	ts := map[string]json.RawMessage{"useSyntaxServer": json.RawMessage(`"never"`)}
+	if settings := options["tsserver"]; len(settings) != 0 && string(settings) != "null" {
+		if err := json.Unmarshal(settings, &ts); err != nil {
+			return nil, fmt.Errorf("tsserver: %w", err)
+		}
+	}
+	settings, err := json.Marshal(ts)
+	if err != nil {
+		return nil, err
+	}
+	options["tsserver"] = settings
+	return json.Marshal(options)
 }
 
 func decode(data []byte, value any) error {

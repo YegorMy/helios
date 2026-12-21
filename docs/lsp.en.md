@@ -5,6 +5,29 @@ checkout ([prerequisites and options](../README.md#install-from-source)).
 Skip the manual build and configuration below in that case. The installer
 puts Drey and drey.toml in `~/.local/libexec/helios-managed`.
 
+## Managed service
+
+For concurrent agents, use `./install.sh --languages go --service` (choose
+your languages). This starts Drey immediately and at user login.
+Only the proxy stays resident; language servers start on demand and are
+evicted when idle. Separate CLI and MCP processes share `~/.hl-svc`.
+Run `helios doctor` to check the service and its socket. To reload a changed
+drey.toml after active requests finish, use the command for your OS:
+
+```sh
+# macOS (GUI login)
+launchctl kickstart -k "gui/$(id -u)/com.github.YegorMy.helios.drey"
+# Linux
+systemctl --user restart helios-drey.service
+```
+
+Without `--service`, Drey starts on demand in `~/.hl-run`. If your agent runner
+terminates child processes on command exit, this mode can interrupt another
+command sharing the same daemon. CLI-only and vector-only installs register
+no service.
+
+## Manual setup
+
 [Home](../README.md) · [Русский](lsp.md) · [Connect an MCP client](mcp.md)
 
 Helios passes a snapshot of selected Git files to a local language server
@@ -155,6 +178,14 @@ unsupported, try `references` and inspect the code. Missing manifests,
 excluded files or unavailable dependencies may prevent resolution.
 
 ## Optional project settings
+
+For TypeScript and JavaScript, Helios defaults to
+`tsserver.useSyntaxServer: "never"` in `initialization_options`. While the
+project loads, a separate syntax server can miss callers in unopened files
+or return an import instead of the definition. The first request to the
+semantic server may take longer. To restore automatic routing, set
+`"tsserver": {"useSyntaxServer": "auto"}` inside
+`lsp.servers.typescript.initialization_options`.
 
 For basic Go navigation you can omit the project file. To customize
 servers, merge an `lsp` section into the JSON at `config-path`. This example

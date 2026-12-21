@@ -48,7 +48,7 @@ checkout with Git, Go 1.26.10+ and Python 3.11+ available. **Choose one**:
 
 ```sh
 ./install.sh                         # interactive
-./install.sh --all                   # four language servers + code-chunk, no clients
+./install.sh --all --service         # four language servers + code-chunk, Drey at login
 ./install.sh --languages go,rust --mcp claude,codex --repo /absolute/path/to/trusted/project
 ./install.sh --vector                # CLI, MCP server and code-chunk only
 ./install.sh --cli-only              # CLI and MCP server only
@@ -76,8 +76,13 @@ helios uninstall    # remove managed files and registrations
 ```
 
 Keep the checkout for updates; switch to the desired revision first.
-Stop active sessions and [the dedicated Drey daemon](docs/lsp.en.md) before
-updating or removing. Its runtime directory is `$HOME/.hl-run`.
+For agents running concurrent commands, add `--service` to `--languages` or
+`--all`. This starts [Drey as a login service](docs/lsp.en.md#managed-service)
+via a macOS LaunchAgent or Linux `systemd --user`. Otherwise Drey starts
+on demand. Finish active requests before updating or removing. Updates keep
+your drey.toml and service choice, restarting only a managed service.
+Uninstall unregisters the service. If Claude Code or the project is gone,
+uninstall warns and continues; you may need to remove its MCP entry manually.
 Uninstall keeps shared toolchains, project search settings and indexes.
 Existing unmanaged binaries or LSP settings are not replaced. If client
 registration fails, uninstall before retrying.
