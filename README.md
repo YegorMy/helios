@@ -1,47 +1,114 @@
 # Helios
 
-Поиск по коду в обычных Git-репозиториях. Проект в разработке.
+**English** · [Русский](README.ru.md) &nbsp; | &nbsp; [MCP clients](docs/mcp.md) · [Language servers](docs/lsp.en.md) · [Voyage AI](docs/voyage.md)
 
-| Что ты знаешь | CLI | MCP |
-|---|---|---|
-| Поведение, но не имя: «Где считают итоговую цену?» | `helios vector` | `vector_search` |
-| Файл и имя или позицию: «Кто вызывает Price? Где она объявлена?» | `helios lsp` | `lsp_search` |
+Helios helps you find code in a Git repository and trace how it runs. Ask
+from the terminal or give a coding agent the same two tools over MCP.
+Both work against a specific commit, branch or working tree.
 
-Векторный поиск возвращает похожие фрагменты. С VoyageAI порядок задаёт
-реранкер. Для навигации Helios спрашивает языковой сервер об определениях,
-ссылках и вызовах в выбранной версии кода. Один поиск не запускает другой.
-Если нужны оба, возьми путь и имя из найденного фрагмента и передай их
-в запрос LSP к той же версии.
+| Start with a question | CLI | MCP | What you need |
+| --- | --- | --- | --- |
+| Where do we retry failed deliveries? | `helios vector` | `vector_search` | A prepared index |
+| Which callers would a change to `Retry` affect? | `helios lsp` | `lsp_search` | Drey and a local language server |
 
-* [От определения к месту вызова](docs/quickstart.md) — пример на Go
-  через CLI и MCP по stdio. Оба способа используют одну библиотеку Go.
-* [Настройка навигации](docs/lsp.md) — Drey и серверы для Go, Rust,
-  Python, TypeScript и JavaScript. Векторная база не нужна.
-* [Семантический индекс](docs/quickstart.md#профиль-семантического-индекса) —
-  локальный поиск по словам или сетевой поиск VoyageAI. LSP не нужен.
+## Why we built Helios
 
-Клиент выбирает источник и задаёт вопрос. Helios не открывает настройки,
-историю заданий или БД клиента. Если у клиента уже есть индекс, за извлечение
-данных из него отвечает отдельный экспортёр вне этого проекта.
+We wanted coding agents to spend less of their context reading unrelated
+matches. `grep` is excellent when you know the words. Sometimes you have
+only a symptom, or the same name belongs to several different functions.
+Helios gives the agent a way to find a starting point by behavior and
+follow a specific symbol without pasting whole files into the conversation.
 
-## Почему мы отказались от графа CBM
+Take a question about Helios itself:
 
-Раньше Helios использовал Codebase Memory (CBM) для навигации. Граф помогал
-найти определения, импорты и связанные файлы. Но для изменения сигнатуры
-нужен ответ на другой вопрос: **в каких местах вызывают именно эту функцию?**
+> I set `candidate_limit` to 30. Why do I still get at most six results?
+> Would increasing it change the number of results in the CLI or MCP?
 
-Например, если `handle` пять раз вызывает `send`, в графе CBM для этой
-пары функций остаётся одна связь с первой строкой вызова. Ещё одна проблема —
-одноимённые функции: в примере на Go граф связал `errors.New` с `New`
-из другого пакета. Поэтому отсутствие связи не доказывает, что вызовов
-нет, а найденную цель стоит сверить с исходником.
+`git grep` finds the [configuration field](internal/semantic/profile.go#L43).
+The answer lives elsewhere: [candidate selection](internal/research/semantic.go#L57-L60)
+can pass 30 items to the reranker, but [the request](internal/semantic/voyage.go#L113-L116)
+asks for at most six. The [shared result builder](internal/research/semantic.go#L113-L125)
+also caps output at six. Raising the setting can change **which** results
+you see, not the six-hit ceiling.
 
-Граф Helios (`1baa4a6`) показал 53 из 69 заранее выбранных мест вызова
-в Go и Rust. Десять повторных вызовов и четыре вызова внутри
-`tokio::try_join!` отсутствовали в данных CBM, ещё две верные связи
-отфильтровал сам Helios. В отдельном эксперименте `gopls` и `rust-analyzer`
-нашли все 69 мест через `incomingCalls`. Это результат на конкретных
-примерах, а не гарантия полноты. Сверяй результаты с исходниками:
-сервер может не увидеть часть проекта или не поддерживать нужную операцию.
+If you don't know the setting's name, try `vector_search` with the symptom.
+To find out who uses the result, try `lsp_search` on the same revision.
+Neither tool calls the other. If one grep answers the question, stop there.
 
-См. [правила разработки](AGENTS.md).
+**[Try the agent prompts and tool calls](docs/agent-examples.md)** ·
+[When plain grep wins](docs/agent-examples.md#exact-error)
+
+## Install from source
+
+From this checkout, with Git and Go 1.26.10 or newer (macOS/Linux shell):
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/helios" ./cmd/helios
+export PATH="$HOME/.local/bin:$PATH"
+helios --help
+```
+
+Build inside the module so Go uses the [pinned go-lsp fork](go.mod).
+One binary includes the CLI and the stdio MCP server. Choose either setup
+below, or both. Building the binary does not configure an editor or index code.
+
+### Trace a call locally
+
+[Set up Drey and gopls](docs/lsp.en.md), then run this from the **Helios
+checkout**. No embedding model, hosted API or index is needed.
+
+```sh
+repo=$(git rev-parse --show-toplevel)
+printf '%s\n' '{"requests":[{"op":"incoming","path":"internal/research/lsp.go","symbol":"LSP"}]}' |
+  helios lsp --repo "$repo"
+```
+
+Look for the call from [cmd/helios/main.go](cmd/helios/main.go) in
+`results[0].hits`. Check the server state and skipped files before drawing
+conclusions. A server can miss calls. Only run analyzers on trusted projects:
+they may run build tools and access dependencies outside the repository.
+
+### Search by behavior
+
+[Configure Voyage AI and prepare an index](docs/voyage.md) before asking a
+question. **This sends selected source text and queries to Voyage AI and
+can incur charges.** The [sample profile](examples/voyage.json) starts with
+network permission off. An offline word-based profile is also available;
+it matches terms rather than understanding a paraphrase.
+
+## Connect an agent
+
+In the **repository you want to search**, set the paths and pick one client:
+
+```sh
+h="$HOME/.local/bin/helios"
+repo=$(git rev-parse --show-toplevel)
+```
+
+**Claude Code** · private to this project
+
+```sh
+claude mcp add --scope local --transport stdio helios -- "$h" mcp --repo "$repo"
+```
+
+**Codex** · user-level registration with a fixed repository path.
+Prefer the [project configuration](docs/mcp.md#codex) if you switch projects.
+
+```sh
+codex mcp add helios -- "$h" mcp --repo "$repo"
+```
+
+[Claude Desktop](docs/mcp.md#claude-desktop) · [Cursor](docs/mcp.md#cursor) · [VS Code](docs/mcp.md#vs-code) · [OpenCode](docs/mcp.md#opencode) · [Verify the connection](docs/mcp.md#verify)
+
+The client starts `helios mcp --repo DIR` over stdio. No port to open.
+By default both tools read `HEAD`. To include saved edits, pass
+`"worktree":true` at the top level; for a commit use `"revision":"HEAD~1"`,
+or for a branch `"ref":"refs/heads/main"`. Choose at most one.
+Search does not build or refresh the index.
+
+## Further reading
+
+- [LSP queries and troubleshooting](docs/lsp.en.md#queries) · [Why LSP instead of a call graph?](docs/navigation.md)
+- [File selection, updates and usage](docs/voyage.md) · [Detailed walkthrough in Russian](docs/quickstart.md)
+- [Development rules in Russian](AGENTS.md) · Helios is in beta.

@@ -1,0 +1,120 @@
+# Search code with Voyage AI
+
+[Home](../README.md) · [Русский](voyage.ru.md) · [Complete example](../examples/voyage.json)
+
+For a question like “Where do we retry failed deliveries?”, Helios embeds
+the question, finds nearby code in a local index and asks Voyage AI to
+rerank those candidates. You get up to six source ranges, not a call graph.
+No language server is required. For navigation without this setup use
+[local LSP](lsp.en.md).
+
+## What leaves the machine?
+
+| Operation | Data sent to Voyage AI |
+| --- | --- |
+| `prepare` | Selected code chunks and their context for embedding |
+| `vector` or MCP `vector_search` | Question for embedding; question, instructions, selected chunks and metadata such as relative paths for reranking |
+| Optional `watch` | Index updates that can include **uncommitted** code |
+
+All three can cost money. Use only code and questions you may share.
+Do not rely on file selection to detect secrets. This describes Helios,
+not the separate data policy of your AI client.
+
+## 1. Install the code splitter
+
+After [building Helios](../README.md#install-from-source), run this from the
+**Helios checkout** with Node.js and npm. This can download dependencies.
+Keep the same shell for the next steps. For Markdown and YAML only, skip
+this step and omit `--code-chunk "$chunk"` below.
+
+```sh
+chunk="$PWD/tools/code-chunk/index.mjs"
+(cd tools/code-chunk && npm ci --ignore-scripts --no-audit --no-fund)
+```
+
+## 2. Select the project and files
+
+Change to the **target Git repository**. The last command shows the full
+branch ref when you are on a branch. If detached, choose an existing branch.
+
+```sh
+repo=$(git rev-parse --show-toplevel)
+cfg=$(helios config-path --repo "$repo")
+mkdir -p "$(dirname "$cfg")"
+printf '%s\n' "$cfg"
+git symbolic-ref HEAD
+```
+
+Open the path printed by `config-path`. For a new project, start with
+[examples/voyage.json](../examples/voyage.json). For an existing project,
+merge fields into the same JSON object and preserve `lsp` and any exclusions.
+Linked worktrees share this file.
+
+- Set `base_ref` to the branch you want to index, not necessarily your
+  current branch. `prepare` reads its commit; queries default to `HEAD`.
+- Replace `src` with a small, approved directory. `exclude` takes literal
+  paths from the Git root, not globs. These settings and `max_file_bytes`
+  also limit LSP: excluding manifests can break import resolution.
+- Set `storage.directory` to an absolute path outside working trees and
+  the LSP cache. This is where Helios stores its SQLite index.
+- The example pairs [`voyage-code-4`, 1024 dimensions](https://docs.voyageai.com/docs/embeddings)
+  with [`rerank-2.5`](https://docs.voyageai.com/docs/reranker). Adapt both
+  to your account. `deployment_revision` is your local label for embedding
+  compatibility, not an API key. Changing it or the embedding model
+  invalidates reuse; changing only the reranker does not.
+- `candidate_limit` controls the reranking pool (1–1000), not the number
+  of hits returned. `max_tokens` and `batch_tokens` use **estimates** for
+  new embedding inputs. They are not spending caps.
+
+## 3. Authorize and prepare
+
+Review [Voyage pricing](https://docs.voyageai.com/docs/pricing) and
+[get an API key](https://docs.voyageai.com/docs/api-key-and-installation).
+Leave `semantic.allow_voyage` false until you have reviewed the selection.
+To proceed, set it to `true` and supply **`VOYAGEAI_API_KEY`** through the
+process environment, for example from your secret manager. The CLI and
+[MCP server](mcp.md#verify) each need it. Never put a key in this file,
+a tool call or a committed script. Restart MCP after editing settings.
+
+```sh
+helios prepare --repo "$repo" --code-chunk "$chunk"
+```
+
+Compare `revision` in the response with the commit you chose. `new`
+counts new inputs; `embedding_tokens` reports known provider usage.
+Repeat after the base branch changes. A search never builds the index.
+
+## 4. Ask one question
+
+For a project with delivery retries, on the indexed commit:
+
+```sh
+printf '%s\n' '{"question":"Where do we retry failed deliveries?"}' |
+  helios vector --repo "$repo"
+```
+
+Or pass the same JSON to MCP `vector_search` **instead**. If the base
+branch is not checked out, include its full `ref` in the request. Check
+`semantic.status`, `semantic.revision` and `semantic.reason`. `exact` describes version
+coverage, not relevance. With `stale` or `unavailable`, check your selected
+revision, profile and last preparation. If a provider step fails, Helios
+does not substitute local results. An empty candidate set skips reranking.
+
+Read `path` from `line` through `end_line` in each promising hit. If you
+now need callers, use `lsp_search` on that version. For cost tracking use
+`usage.embedding_tokens` and `usage.rerank_tokens`. Missing usage on an
+error does not imply zero cost.
+
+## Optional: keep saved edits searchable
+
+Only if sending edits is acceptable, run after the initial preparation:
+
+```sh
+helios watch --repo "$repo" --worktree "$repo" --code-chunk "$chunk"
+```
+
+Keep it in the foreground. Query with `"worktree":true`. Compare the
+indexed and current digests in `semantic`. Stop with Ctrl+C. A failed
+paid update can pause further paid work; inspect the error before a
+manual restart, since retrying may incur another charge.
+`helios cleanup --repo "$repo"` previews cache removal without applying it.

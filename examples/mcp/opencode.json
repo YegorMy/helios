@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "helios": {
+      "type": "local",
+      "command": [
+        "/absolute/path/to/helios",
+        "mcp",
+        "--repo",
+        "/absolute/path/to/repo"
+      ],
+      "enabled": true
+    }
+  }
+}

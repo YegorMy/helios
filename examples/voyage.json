@@ -1,0 +1,27 @@
+{
+  "base_ref": "refs/heads/main",
+  "source_root": "src",
+  "exclude": ["src/private", "src/generated"],
+  "max_file_bytes": 262144,
+  "storage": {
+    "directory": "/absolute/path/outside/repo/helios-data"
+  },
+  "semantic": {
+    "allow_voyage": false,
+    "max_tokens": 50000,
+    "batch_tokens": 10000,
+    "embedder": {
+      "provider": "voyageai",
+      "model": "voyage-code-4",
+      "deployment_revision": "code-4-v1",
+      "dimensions": 1024,
+      "endpoint": "https://api.voyageai.com/v1/embeddings"
+    },
+    "reranker": {
+      "provider": "voyageai",
+      "model": "rerank-2.5",
+      "endpoint": "https://api.voyageai.com/v1/rerank",
+      "candidate_limit": 30
+    }
+  }
+}

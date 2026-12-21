@@ -1,5 +1,7 @@
 # От определения к месту вызова
 
+[На главную](../README.ru.md) · [Настройка клиентов MCP](mcp.ru.md) · [Пример с Voyage AI](voyage.ru.md)
+
 Найдём два вызова `Price` на одной строке, перейдём к объявлению
 и сравним результат для коммита и незакоммиченной правки.
 
@@ -467,6 +469,8 @@ Helios хранит одну рабочую копию на репозитори
 
 ## Сетевая семантика VoyageAI по желанию
 
+[Пошаговая настройка с полным профилем](voyage.ru.md) · [Пример JSON](../examples/voyage.json)
+
 Это отдельный вариант вместо локального профиля выше. Не включай его,
 если не готов передавать данные и оплачивать запросы. До включения
 проверь отбор: `source_root`, `exclude` и `max_file_bytes` описаны выше.
@@ -482,31 +486,9 @@ Helios хранит одну рабочую копию на репозитори
 
 Укажи в файле настроек проекта по пути из `config-path` секцию `semantic`
 вместо локальной. Не удаляй существующие `lsp`, `source_root`, `exclude`,
-`max_file_bytes`, `base_ref` и `storage`. Ниже показана только новая
-секция; при добавлении в файл сохрани остальные поля:
-
-```json
-{
-  "semantic": {
-    "allow_voyage": true,
-    "embedder": {
-      "provider": "voyageai",
-      "model": "REPLACE_EMBEDDING_MODEL",
-      "deployment_revision": "REPLACE_REVISION",
-      "dimensions": 1024,
-      "endpoint": "https://api.voyageai.com/v1/embeddings"
-    },
-    "reranker": {
-      "provider": "voyageai",
-      "model": "REPLACE_RERANKER_MODEL",
-      "endpoint": "https://api.voyageai.com/v1/rerank",
-      "candidate_limit": 30
-    }
-  }
-}
-```
-
-Замени имена моделей и ревизию на свои; `dimensions` согласуй с
+`max_file_bytes`, `base_ref` и `storage`. Возьми раздел
+`semantic` из полного примера и включи `allow_voyage` только после выбора
+файлов. Подбери имена моделей и ревизию под свой проект; `dimensions` согласуй с
 выбранной моделью эмбеддера. `candidate_limit` — целое число от 1 до
 1000. Для Voyage-эмбеддера реранкер обязателен. При локальном
 эмбеддере явно настроенный Voyage-реранкер тоже использует сеть.

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "helios": {
+      "command": "/absolute/path/to/helios",
+      "args": [
+        "mcp",
+        "--repo",
+        "/absolute/path/to/repo"
+      ]
+    }
+  }
+}

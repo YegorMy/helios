@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "helios": {
+      "type": "stdio",
+      "command": "/absolute/path/to/helios",
+      "args": [
+        "mcp",
+        "--repo",
+        "/absolute/path/to/repo"
+      ]
+    }
+  }
+}
