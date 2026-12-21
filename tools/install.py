@@ -1,5 +1,6 @@
 """User-local Helios installation. All paths are independent of the caller's cwd."""
 import argparse
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ if sys.version_info < (3, 11):
     sys.exit("Helios installer requires Python 3.11+")
 import tomllib
 import drey_service
+import release
 
 HOME = Path.home()
 ROOT = HOME / ".local/libexec/helios-managed"
@@ -40,6 +42,9 @@ def write(path, data):
 
 def options():
     p = argparse.ArgumentParser(prog="install.sh", description="Install Helios in ~/.local (macOS/Linux)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--source", action="store_true", help="build this checkout instead of downloading")
+    mode.add_argument("--version", help="GitHub release tag (default: latest)")
     p.add_argument("--all", action="store_true", help="all languages and code-chunk; MCP is opt-in")
     p.add_argument("--languages", default="", help="comma separated: " + ",".join(SERVERS))
     p.add_argument("--vector", action="store_true", help="install code-chunk (no indexing)")
@@ -49,7 +54,7 @@ def options():
     p.add_argument("--repo", help="trusted Git project for MCP (default: invocation directory)")
     p.add_argument("--cli-only", action="store_true", help="no interactive questions")
     a = p.parse_args()
-    if len(sys.argv) == 1:
+    if not (a.all or a.languages or a.vector or a.mcp or a.cli_only or a.service or a.repo):
         print("Helios CLI + stdio MCP. Leave selections blank to skip.")
         a.languages = input("Languages (go,rust,python,typescript): ").strip()
         if a.languages:
@@ -80,7 +85,7 @@ def options():
                                cwd=Path(a.repo).expanduser() if a.repo else None).strip()
         if "desktop" in clients and sys.platform != "darwin":
             p.error("Claude Desktop automatic configuration is macOS only")
-    return dict(source=str(Path(__file__).resolve().parents[1]), languages=langs,
+    return dict(source=str(Path(__file__).resolve().parents[1]) if a.source else None, languages=langs,
                 vector=a.vector or a.all, clients=clients, repo=repo,
                 service=a.service)
 
@@ -224,15 +229,17 @@ def doctor(state, starting=False):
 
 
 def install(state, update=False):
-    src = Path(state["source"])
+    src = Path(state["source"]) if state["source"] else Path(__file__).resolve().parents[1]
     langs = state["languages"]
     service = state.get("service", False)
     if not update and (ROOT.exists() or BIN.exists() or BIN.is_symlink()):
         raise ValueError(f"existing installation: {ROOT} or {BIN}; use helios update or move it first")
     if langs and CONFIG.exists() and read(CONFIG) != state.get("config"):
         raise ValueError(f"existing LSP configuration: {CONFIG}; move it first")
-    needs = ["git", "go"]
-    if langs:
+    needs = ["git"]
+    if state["source"] or ("go" in langs and not shutil.which("gopls") and not update):
+        needs.append("go")
+    if state["source"] and langs:
         needs += ["cargo", "rustc"]
     if service:
         drey_service.check_manager()
@@ -246,9 +253,14 @@ def install(state, update=False):
     ROOT.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
         stage = Path(tmp)
-        run("go", "build", "-o", stage / "helios", "./cmd/helios", cwd=src, env=dict(os.environ, GOWORK="off"))
-        if langs:
-            build_drey(stage)
+        if state["source"]:
+            run("go", "build", "-o", stage / "helios", "./cmd/helios", cwd=src, env=dict(os.environ, GOWORK="off"))
+            if langs:
+                build_drey(stage)
+        else:
+            shutil.copy(src / "bin/helios", stage)
+            if langs:
+                shutil.copy(src / "bin/drey", stage)
         if state["vector"]:
             chunk = stage / "code-chunk"
             shutil.copytree(src / "tools/code-chunk", chunk, ignore=shutil.ignore_patterns("node_modules"))
@@ -272,6 +284,9 @@ def install(state, update=False):
         (stage / "helios").replace(ROOT / "helios")
         shutil.copyfile(src / "tools/install.py", ROOT / "helios-install.py")
         shutil.copyfile(src / "tools/drey_service.py", ROOT / "drey_service.py")
+        shutil.copyfile(src / "tools/release.py", ROOT / "release.py")
+        if not state["source"]:
+            shutil.copytree(src / "licenses", ROOT / "licenses", dirs_exist_ok=True)
     BIN.parent.mkdir(parents=True, exist_ok=True)
     if not update:
         BIN.symlink_to(ROOT / "helios")
@@ -293,6 +308,10 @@ def install(state, update=False):
 
 def main():
     if Path(__file__).name == "install.py":
+        bundled = (Path(__file__).resolve().parents[1] / "bin/helios").is_file()
+        if not bundled and not {"--source", "-h", "--help"}.intersection(sys.argv):
+            run(sys.executable, Path(__file__).with_name("release.py"), *sys.argv[1:])
+            return
         install(options())
         return
     state = read(STATE)
@@ -300,6 +319,9 @@ def main():
     if action == "doctor":
         doctor(state)
     elif action == "update":
+        if not state["source"]:
+            release.fetch(["--rebuild-managed"])
+            return
         source = Path(state["source"])
         print("Rebuilding local checkout:", source, flush=True)
         run(sys.executable, source / "tools/install.py", "--rebuild-managed", cwd=source)
@@ -324,5 +346,5 @@ if __name__ == "__main__":
             install(read(STATE), update=True)
         else:
             main()
-    except (OSError, ValueError, sp.CalledProcessError) as exc:
+    except (OSError, ValueError, tarfile.TarError, sp.CalledProcessError) as exc:
         sys.exit(f"Helios: {exc}")

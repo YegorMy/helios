@@ -1,0 +1,71 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Package native binaries and installer
+        run: |
+          mkdir -p dist/bin dist/licenses dist/tools
+          go build -trimpath -o dist/bin/helios ./cmd/helios
+          test "$(dist/bin/helios --version)" = "helios ${GITHUB_REF_NAME#v}"
+          cp "$(go list -m -f '{{.Dir}}' github.com/owenrumney/go-lsp)/LICENSE" dist/licenses/go-lsp-LICENSE
+          rustup default stable
+          PYTHONPATH=tools python3 -c 'from install import build_drey, Path; build_drey(Path.cwd())'
+          mv drey dist/bin/
+          dist/bin/drey --version
+          cp src/LICENSE dist/licenses/drey-LICENSE
+          cp src/NOTICE dist/licenses/drey-NOTICE
+          cp tools/{install,drey_service,release}.py dist/tools/
+          cp -R tools/code-chunk dist/tools/
+          cp install.sh dist/
+          name=$(PYTHONPATH=tools python3 -c 'import release; print(release.asset())')
+          tar -czf "$name" -C dist bin licenses tools install.sh
+          export HOME="$RUNNER_TEMP/test-home"
+          ./dist/install.sh --cli-only
+          "$HOME/.local/bin/helios" doctor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}
+          path: helios-*.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp tools/release.py assets/
+          (cd assets && sha256sum helios-*.tar.gz release.py > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --generate-notes \
+            --title "Helios $GITHUB_REF_NAME" \
+            --notes "Install on macOS or Linux (arm64 / amd64) with Python 3.11+ and Git. Download release.py and run: python3 release.py --version $GITHUB_REF_NAME. See the README for language servers and source builds."

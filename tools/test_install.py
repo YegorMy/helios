@@ -1,5 +1,7 @@
 """Offline installer tests. Run with python3 -B -m unittest discover -s tools."""
 import json
+import hashlib
+import tarfile
 import plistlib
 import tempfile
 import tomllib
@@ -8,6 +10,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import install
+import release
 import drey_service
 
 
@@ -21,6 +24,34 @@ class InstallerTests(unittest.TestCase):
                                CONFIG=self.repo / "lsp.json", BIN=self.repo / "bin/helios")
         paths.start()
         self.addCleanup(paths.stop)
+
+    def test_release_install_and_update(self):
+        folder = self.repo / "download/v0.1.2"
+        folder.mkdir(parents=True)
+        archive = folder / release.asset()
+        binary = self.repo / "helios"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(binary, "bin/helios")
+            bundle.add(binary, "licenses/test")
+            for name in ("install.py", "release.py", "drey_service.py"):
+                bundle.add(Path(__file__).with_name(name), "tools/" + name)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (folder / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
+        root = self.repo / ".local/libexec/helios-managed"
+        with patch.object(release, "RELEASES", self.repo.as_uri()), \
+                patch.dict(install.os.environ, HOME=str(self.repo)):
+            release.fetch(["--cli-only"], "v0.1.2")
+            self.assertIsNone(install.read(root / "install.json")["source"])
+            (root / "helios").unlink()
+            (self.repo / "latest").mkdir()
+            (self.repo / "latest/download").symlink_to(folder)
+            release.fetch(["--rebuild-managed"])
+            self.assertTrue((root / "helios").is_file())
+            archive.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                release.fetch(["--rebuild-managed"])
 
     def test_clients_round_trip(self):
         for name in ["cursor", "codex", "opencode", "vscode", "desktop"]:

@@ -6,8 +6,7 @@ Helios helps you find code in a Git repository and trace how it runs. Ask
 from the terminal or give a coding agent the same two tools over MCP.
 Both work against a specific commit, branch or working tree.
 
-**[Interactive installer for macOS and Linux](#install-from-source)** — run
-`./install.sh` from the Helios checkout to choose language servers and MCP clients.
+**[Install on macOS or Linux](#install)** — choose language servers and MCP clients.
 
 | Start with a question | CLI | MCP | What you need |
 | --- | --- | --- | --- |
@@ -41,10 +40,20 @@ Neither tool calls the other. If one grep answers the question, stop there.
 **[Try the agent prompts and tool calls](docs/agent-examples.md)** ·
 [When plain grep wins](docs/agent-examples.md#exact-error)
 
-## Install from source
+## Install
 
-On macOS or Linux, install for your user without sudo. Start in the Helios
-checkout with Git, Go 1.26.10+ and Python 3.11+ available. **Choose one**:
+With Git and Python 3.11+, install for your user without sudo or a checkout:
+
+```sh
+curl -fL https://github.com/YegorMy/helios/releases/latest/download/release.py -o release.py
+python3 release.py
+```
+
+The installer downloads the macOS or Linux archive (arm64 or amd64), checks
+SHA-256 against the release and installs prebuilt Helios and, for LSP, Drey.
+Use `python3 release.py --version v0.1.2 --cli-only` for a specific version.
+In a checkout, `./install.sh` also downloads the latest release. Both commands
+take the same component options:
 
 ```sh
 ./install.sh                         # interactive
@@ -54,8 +63,7 @@ checkout with Git, Go 1.26.10+ and Python 3.11+ available. **Choose one**:
 ./install.sh --cli-only              # CLI and MCP server only
 ```
 
-Add `~/.local/bin` to PATH. Any language selection builds the [pinned Drey
-fork](docs/lsp.en.md) with Rust/Cargo and uses the go-lsp fork in go.mod.
+Add `~/.local/bin` to PATH. Helios includes the go-lsp fork in go.mod.
 Choose from `go,rust,python,typescript` (TypeScript includes JS).
 Missing gopls, rust-analyzer, Pyright and TypeScript servers are installed
 via Go, rustup (active toolchain) or npm. Node and npm are needed for
@@ -72,11 +80,20 @@ with comments. Default target: the Git root where you invoke the installer.
 ```sh
 helios --version    # same version as the MCP server
 helios doctor       # check binaries and config, list recorded registrations
-helios update       # rebuild from the original local checkout, no git pull
+helios update       # latest release, even after a version-specific install
 helios uninstall    # remove managed files and registrations
 ```
 
+### Install from source
+
+Developers: run `./install.sh --source` in the checkout with Go 1.26.10+
+and, for LSP, Rust/Cargo to build [Drey](docs/lsp.en.md). In this mode
+`helios update` rebuilds that checkout without running git pull.
+
 Keep the checkout for updates; switch to the desired revision first.
+
+### Service and removal
+
 For agents running concurrent commands, add `--service` to `--languages` or
 `--all`. This starts [Drey as a login service](docs/lsp.en.md#managed-service)
 via a macOS LaunchAgent or Linux `systemd --user`. Otherwise Drey starts
