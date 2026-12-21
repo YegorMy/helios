@@ -6,6 +6,9 @@ Helios helps you find code in a Git repository and trace how it runs. Ask
 from the terminal or give a coding agent the same two tools over MCP.
 Both work against a specific commit, branch or working tree.
 
+**[Interactive installer for macOS and Linux](#install-from-source)** — run
+`./install.sh` from the Helios checkout to choose language servers and MCP clients.
+
 | Start with a question | CLI | MCP | What you need |
 | --- | --- | --- | --- |
 | Where do we retry failed deliveries? | `helios vector` | `vector_search` | A prepared index |
@@ -40,6 +43,47 @@ Neither tool calls the other. If one grep answers the question, stop there.
 
 ## Install from source
 
+On macOS or Linux, install for your user without sudo. Start in the Helios
+checkout with Git, Go 1.26.10+ and Python 3.11+ available. **Choose one**:
+
+```sh
+./install.sh                         # interactive
+./install.sh --all                   # four language servers + code-chunk, no clients
+./install.sh --languages go,rust --mcp claude,codex --repo /absolute/path/to/trusted/project
+./install.sh --vector                # CLI, MCP server and code-chunk only
+./install.sh --cli-only              # CLI and MCP server only
+```
+
+Add `~/.local/bin` to PATH. Any language selection builds the [pinned Drey
+fork](docs/lsp.en.md) with Rust/Cargo and uses the go-lsp fork in go.mod.
+Choose from `go,rust,python,typescript` (TypeScript includes JS).
+Missing gopls, rust-analyzer, Pyright and TypeScript servers are installed
+via Go, rustup (active toolchain) or npm. Node and npm are needed for
+Python, TypeScript and `--vector`. Downloads may occur. No indexing or
+Voyage calls. For [vector setup](docs/voyage.md), pass
+`--code-chunk "$HOME/.local/libexec/helios-managed/code-chunk/index.mjs"`.
+
+Only `--mcp` or an interactive choice registers clients. [Client scopes](docs/mcp.md):
+`claude` uses the Claude Code CLI locally; `desktop` edits Claude Desktop
+settings on macOS; `codex,cursor,vscode,opencode` write project files
+with absolute paths. Keep them out of commits. Use manual setup for JSON
+with comments. Default target: the Git root where you invoke the installer.
+
+```sh
+helios doctor       # check binaries and config, list recorded registrations
+helios update       # rebuild from the original local checkout, no git pull
+helios uninstall    # remove managed files and registrations
+```
+
+Keep the checkout for updates; switch to the desired revision first.
+Stop active sessions and [the dedicated Drey daemon](docs/lsp.en.md) before
+updating or removing. Its runtime directory is `$HOME/.hl-run`.
+Uninstall keeps shared toolchains, project search settings and indexes.
+Existing unmanaged binaries or LSP settings are not replaced. If client
+registration fails, uninstall before retrying.
+
+### Manual binary only
+
 From this checkout, with Git and Go 1.26.10 or newer (macOS/Linux shell):
 
 ```sh
@@ -55,7 +99,8 @@ below, or both. Building the binary does not configure an editor or index code.
 
 ### Trace a call locally
 
-[Set up Drey and gopls](docs/lsp.en.md), then run this from the **Helios
+If you didn't select Go in the installer, [set up Drey and gopls](docs/lsp.en.md).
+Then run this from the **Helios
 checkout**. No embedding model, hosted API or index is needed.
 
 ```sh

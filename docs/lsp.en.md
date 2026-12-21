@@ -1,5 +1,10 @@
 # Local code navigation
 
+For a fresh install, run `./install.sh --languages go` from the Helios
+checkout ([prerequisites and options](../README.md#install-from-source)).
+Skip the manual build and configuration below in that case. The installer
+puts Drey and drey.toml in `~/.local/libexec/helios-managed`.
+
 [Home](../README.md) · [Русский](lsp.md) · [Connect an MCP client](mcp.md)
 
 Helios passes a snapshot of selected Git files to a local language server

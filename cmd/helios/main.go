@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -19,6 +21,7 @@ import (
 )
 
 const usage = `Usage:
+  helios doctor | update | uninstall   (install.sh installations)
   helios config-path --repo DIR
   helios cleanup --repo DIR [--execute]
   helios prepare --repo DIR [--code-chunk PATH]
@@ -47,10 +50,38 @@ MCP serves vector_search and lsp_search over stdio.
 `
 
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "doctor", "update", "uninstall":
+			if err := manage(os.Args[1]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func manage(action string) error {
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	bin, err = filepath.EvalSymlinks(bin)
+	if err != nil {
+		return err
+	}
+	helper := filepath.Join(filepath.Dir(bin), "helios-install.py")
+	if _, err := os.Stat(helper); err != nil {
+		return errors.New("management commands require an install.sh installation")
+	}
+	cmd := exec.Command("python3", helper, action)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
