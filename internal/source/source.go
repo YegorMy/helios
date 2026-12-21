@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,29 @@ type Selection struct {
 	SourceRoot   string
 	Exclude      []string
 	MaxFileBytes int64
+	ancestors    []string
+}
+
+// WithAncestorFiles extends a snapshot with named files, not sibling trees.
+func (s Selection) WithAncestorFiles(names ...string) Selection {
+	s.ancestors = nil
+	for dir := s.SourceRoot; dir != "."; {
+		dir = filepath.Dir(dir)
+		for _, name := range names {
+			path := filepath.ToSlash(filepath.Join(dir, name))
+			if !s.excludes(path) && !excluded(path) {
+				s.ancestors = append(s.ancestors, path)
+			}
+		}
+	}
+	return s
+}
+
+func (s Selection) pathspec(args []string) []string {
+	if s.SourceRoot == "." {
+		return args
+	}
+	return append(append(args, "--", filepath.ToSlash(s.SourceRoot)), s.ancestors...)
 }
 
 func Select(sourceRoot string, exclude []string, maxFileBytes int64) (Selection, error) {
@@ -104,7 +128,7 @@ func listSnapshotTree(ctx context.Context, repo, sha string, selection Selection
 	args := []string{"-C", repo, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", sha}
 	if rel != "." {
 		prefix = filepath.ToSlash(rel) + "/"
-		args = append(args, "--", filepath.ToSlash(rel))
+		args = selection.pathspec(args)
 	}
 	var ids []string
 	var paths []string
@@ -139,7 +163,7 @@ func listSnapshotTree(ctx context.Context, repo, sha string, selection Selection
 		if rel != "." && strings.HasPrefix(p, prefix) {
 			foundDir = true
 		}
-		if rel != "." && !strings.HasPrefix(p, prefix) {
+		if rel != "." && !strings.HasPrefix(p, prefix) && !slices.Contains(selection.ancestors, p) {
 			continue
 		}
 		if omit[p] {
@@ -325,7 +349,7 @@ func (s Selection) includes(path string) bool {
 	if s.SourceRoot != "." {
 		prefix := filepath.ToSlash(s.SourceRoot) + "/"
 		if !strings.HasPrefix(path, prefix) {
-			return false
+			return slices.Contains(s.ancestors, path)
 		}
 		path = strings.TrimPrefix(path, prefix)
 	}

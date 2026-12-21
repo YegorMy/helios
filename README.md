@@ -70,6 +70,7 @@ with absolute paths. Keep them out of commits. Use manual setup for JSON
 with comments. Default target: the Git root where you invoke the installer.
 
 ```sh
+helios --version    # same version as the MCP server
 helios doctor       # check binaries and config, list recorded registrations
 helios update       # rebuild from the original local checkout, no git pull
 helios uninstall    # remove managed files and registrations

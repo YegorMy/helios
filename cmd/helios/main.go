@@ -17,10 +17,12 @@ import (
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/mcpserver"
 	"github.com/YegorMy/helios/internal/research"
+	"github.com/YegorMy/helios/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const usage = `Usage:
+  helios --version
   helios doctor | update | uninstall   (install.sh installations)
   helios config-path --repo DIR
   helios cleanup --repo DIR [--execute]
@@ -85,6 +87,10 @@ func manage(action string) error {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
+		_, err := fmt.Fprintln(out, "helios", version.Version)
+		return err
+	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		_, err := io.WriteString(out, usage)
 		return err

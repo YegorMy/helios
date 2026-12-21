@@ -37,7 +37,7 @@ class TypeScriptNavigation(unittest.TestCase):
                 sp.run(["git", *args], cwd=repo, env=env, check=True)
             config = Path(sp.check_output([helios, "config-path", "--repo", repo], env=env, text=True).strip())
             config.parent.mkdir(parents=True, exist_ok=True)
-            config.write_text(json.dumps({"lsp": {"servers": {"typescript": {
+            config.write_text(json.dumps({"source_root": "src", "lsp": {"servers": {"typescript": {
                 "initialization_options": {"disableAutomaticTypingAcquisition": True}
             }}}}))
             toml = home / "drey.toml"

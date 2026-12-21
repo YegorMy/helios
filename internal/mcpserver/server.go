@@ -4,11 +4,12 @@ import (
 	"context"
 
 	"github.com/YegorMy/helios/internal/research"
+	"github.com/YegorMy/helios/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func New(vector func(context.Context, research.VectorQuery) (research.VectorResult, error), lsp func(context.Context, research.LSPQuery) (research.LSPResult, error)) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "helios", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "helios", Version: version.Version}, nil)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "vector_search",
 		Description: "Find code by behavior when you don't know the name. Pass question, e.g. {\"question\":\"Where is the total price calculated?\"}. Returns similar code ranges, not callers. VoyageAI embeds the question and reranks candidates; network charges may apply. Read the matching code. Use lsp_search with its path for navigation. Default HEAD; choose revision, full ref or worktree=true. shown skips seen lines (1-based, inclusive).",

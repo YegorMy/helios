@@ -21,9 +21,9 @@ import (
 )
 
 func TestDocuments(t *testing.T) {
-	d := Documents{Root: "/tmp/root", SourceRoot: "src", Snapshot: source.Snapshot{Files: map[string][]byte{"src/a b.tsx": nil}}}
+	d := Documents{Root: "/tmp/root", Snapshot: source.Snapshot{Files: map[string][]byte{"src/a b.tsx": nil}}}
 	uri := d.URI("src/a b.tsx")
-	if string(uri) != "file:///tmp/root/a%20b.tsx" {
+	if string(uri) != "file:///tmp/root/src/a%20b.tsx" {
 		t.Fatal(uri)
 	}
 	if path, ok := d.Path(uri); !ok || path != "src/a b.tsx" {

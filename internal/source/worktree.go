@@ -32,10 +32,7 @@ func ScanWorktree(ctx context.Context, repo string, selection Selection) (Worktr
 		return Worktree{}, fmt.Errorf("source root %q is not a directory", selection.SourceRoot)
 	}
 	args := []string{"--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"}
-	if selection.SourceRoot != "." {
-		args = append(args, "--", filepath.ToSlash(selection.SourceRoot))
-	}
-	out, err := git(ctx, address.Root, args...)
+	out, err := git(ctx, address.Root, selection.pathspec(args)...)
 	if err != nil {
 		return Worktree{}, err
 	}

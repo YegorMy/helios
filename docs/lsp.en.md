@@ -26,6 +26,21 @@ terminates child processes on command exit, this mode can interrupt another
 command sharing the same daemon. CLI-only and vector-only installs register
 no service.
 
+## Project context
+
+Helios preserves Git-relative paths. When `source_root` is a subdirectory,
+the local LSP snapshot also includes these files from its parent directories
+up to the Git root, depending on the server:
+
+- TypeScript: `tsconfig.json`, `jsconfig.json`, `package.json`;
+- Go: `go.mod`, `go.sum`, `go.work`, `go.work.sum`;
+- Rust: `Cargo.toml`, `Cargo.lock`;
+- Python: `pyrightconfig.json`, `pyproject.toml`.
+
+The same exclusions, size and content limits apply. Vector indexing stays
+within the selected subtree. Helios does not pull in sibling packages or
+arbitrary `extends` targets. Select a common parent if you need them.
+
 ## Manual setup
 
 [Home](../README.md) · [Русский](lsp.md) · [Connect an MCP client](mcp.md)

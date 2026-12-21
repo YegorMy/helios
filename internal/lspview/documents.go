@@ -10,17 +10,12 @@ import (
 )
 
 type Documents struct {
-	Root       string
-	SourceRoot string
-	Snapshot   source.Snapshot
+	Root     string
+	Snapshot source.Snapshot
 }
 
 func (d Documents) URI(path string) lsp.DocumentURI {
-	rel := path
-	if d.SourceRoot != "." {
-		rel = strings.TrimPrefix(path, filepath.ToSlash(d.SourceRoot)+"/")
-	}
-	return lsp.DocumentURI((&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(d.Root, filepath.FromSlash(rel)))}).String())
+	return lsp.DocumentURI((&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(d.Root, filepath.FromSlash(path)))}).String())
 }
 
 func (d Documents) Path(uri lsp.DocumentURI) (string, bool) {
@@ -33,9 +28,6 @@ func (d Documents) Path(uri lsp.DocumentURI) (string, bool) {
 		return "", false
 	}
 	path := filepath.ToSlash(rel)
-	if d.SourceRoot != "." {
-		path = filepath.ToSlash(d.SourceRoot) + "/" + path
-	}
 	_, ok := d.Snapshot.Files[path]
 	return path, ok
 }

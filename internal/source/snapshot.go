@@ -18,6 +18,7 @@ func ReadSnapshot(ctx context.Context, repo, sha string, selection Selection, tr
 	var omit map[string]bool
 	if tree != nil {
 		if sha != tree.Head || selection.SourceRoot != tree.selection.SourceRoot ||
+			!slices.Equal(selection.ancestors, tree.selection.ancestors) ||
 			selection.MaxFileBytes != tree.selection.MaxFileBytes || !slices.Equal(selection.Exclude, tree.selection.Exclude) {
 			return Snapshot{}, fmt.Errorf("worktree does not match commit and selection")
 		}

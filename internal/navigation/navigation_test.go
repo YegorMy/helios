@@ -76,7 +76,7 @@ func testClient(t *testing.T, reply func(string, json.RawMessage) any) *client.C
 }
 
 func TestNavigationLocationsAndHierarchy(t *testing.T) {
-	docs := lspview.Documents{Root: t.TempDir(), SourceRoot: ".", Snapshot: source.Snapshot{
+	docs := lspview.Documents{Root: t.TempDir(), Snapshot: source.Snapshot{
 		Files:   map[string][]byte{"caller.go": []byte("😀 calls"), "callee.go": []byte("function")},
 		Skipped: map[string]string{"large.go": "size"},
 	}}
@@ -151,7 +151,7 @@ func TestHierarchyPrepareEmptyExternalAndNoCalls(t *testing.T) {
 			{name: "no calls", uri: "internal", status: "ok", calls: true},
 		} {
 			t.Run(op+"/"+tc.name, func(t *testing.T) {
-				docs := lspview.Documents{Root: t.TempDir(), SourceRoot: ".", Snapshot: source.Snapshot{Files: map[string][]byte{"a.go": []byte("a")}}}
+				docs := lspview.Documents{Root: t.TempDir(), Snapshot: source.Snapshot{Files: map[string][]byte{"a.go": []byte("a")}}}
 				uri := tc.uri
 				if uri == "internal" {
 					uri = string(docs.URI("a.go"))
@@ -220,7 +220,7 @@ func TestRetryAndPagination(t *testing.T) {
 }
 
 func TestAmbiguityAndMultiline(t *testing.T) {
-	docs := lspview.Documents{Root: t.TempDir(), SourceRoot: ".", Snapshot: source.Snapshot{Files: map[string][]byte{"a.go": []byte("a")}}}
+	docs := lspview.Documents{Root: t.TempDir(), Snapshot: source.Snapshot{Files: map[string][]byte{"a.go": []byte("a")}}}
 	uri := string(docs.URI("a.go"))
 	c := testClient(t, func(method string, raw json.RawMessage) any {
 		start := map[string]int{"line": 0, "character": 1}

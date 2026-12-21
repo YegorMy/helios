@@ -105,7 +105,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 		v.meta.Root = root
 		v.meta.Key = key
 		for _, name := range names {
-			dest := filepath.Join(root, relative(sel.SourceRoot, name))
+			dest := filepath.Join(root, filepath.FromSlash(name))
 			if err = os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 				return nil, err
 			}
@@ -123,7 +123,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 		return nil, err
 	}
 	v.meta.Root = root
-	v.Documents = Documents{Root: root, SourceRoot: sel.SourceRoot, Snapshot: snap}
+	v.Documents = Documents{Root: root, Snapshot: snap}
 	previous := v.meta.Mark
 	if cfg.Server == "rust-analyzer" {
 		v.meta.Mark = nil
@@ -154,7 +154,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 		if Server(name) != cfg.Server {
 			continue
 		}
-		base, readErr := os.ReadFile(filepath.Join(root, relative(sel.SourceRoot, name)))
+		base, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -239,6 +239,7 @@ func fingerprints(sel source.Selection, cfg lspclient.Config, snap source.Snapsh
 	if err != nil {
 		return "", "", nil, err
 	}
+	writeHash(key, []byte("git-root-layout"))
 	writeHash(key, settings)
 	for _, name := range names {
 		writeHash(key, []byte(name))
@@ -256,13 +257,6 @@ func writeHash(h hash.Hash, value []byte) {
 	binary.BigEndian.PutUint64(size[:], uint64(len(value)))
 	_, _ = h.Write(size[:])
 	_, _ = h.Write(value)
-}
-
-func relative(root, name string) string {
-	if root != "." {
-		name = strings.TrimPrefix(name, filepath.ToSlash(root)+"/")
-	}
-	return filepath.FromSlash(name)
 }
 
 func removeOtherRoots(dir, server, keep string) error {
