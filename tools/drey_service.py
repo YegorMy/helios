@@ -65,6 +65,9 @@ def _remove(label, path):
         target = f"gui/{os.getuid()}/{label}"
         if sp.run(["launchctl", "print", target], capture_output=True).returncode == 0:
             run("launchctl", "bootout", target)
+            # bootout returns before launchd drops the job; a bootstrap sooner fails with EIO.
+            while sp.run(["launchctl", "print", target], capture_output=True).returncode == 0:
+                time.sleep(0.05)
     else:
         run("systemctl", "--user", "disable", "--now", path.name)
     path.unlink()

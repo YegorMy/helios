@@ -135,7 +135,8 @@ the indexed and current digests in `semantic`.
   passes (default `"1m"`); the service rereads the file on every pass.
 - A project without settings gets them from the `project` template in that
   file: `semantic` and `storage`, plus `base_ref` from the default branch of
-  `origin` or `--base-ref refs/...`. With `allow_voyage: true` in the template, the code of every newly connected folder is sent to Voyage in
+  `origin` or `--base-ref refs/...`. With `allow_voyage: true` in the
+  template, the code of every newly connected folder is sent to Voyage in
   full, as selected, including uncommitted edits. To limit the selection,
   create the project settings first (the `config-path` file with `source_root`,
   `exclude`, `base_ref`, `semantic` and `storage`), then connect the folder:

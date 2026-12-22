@@ -1,5 +1,5 @@
 [mcp_servers.helios]
 command = "/absolute/path/to/helios"
 args = ["mcp", "--repo", "/absolute/path/to/repo"]
-# Voyage AI only:
+# Voyage AI with the key in the environment:
 # env_vars = ["VOYAGEAI_API_KEY"]

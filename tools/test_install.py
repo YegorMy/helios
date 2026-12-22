@@ -14,6 +14,11 @@ import release
 import drey_service
 
 
+def launchd_jobs():
+    """launchctl print finds the job, still finds it after bootout, then it is gone."""
+    return [install.sp.CompletedProcess([], code) for code in (0, 0, 113)]
+
+
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -108,8 +113,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(job["EnvironmentVariables"]["DREY_CONFIG"], cfg["config"])
             domain = f"gui/{install.os.getuid()}"
             run.assert_called_once_with("launchctl", "bootstrap", domain, path)
-            with patch.object(install.sp, "run", return_value=install.sp.CompletedProcess([], 0)):
+            with patch.object(install.sp, "run", side_effect=launchd_jobs()) as query:
                 drey_service.remove(cfg)
+            self.assertEqual(query.call_count, 3)
             self.assertEqual(run.call_args, call("launchctl", "bootout", domain + "/" + job["Label"]))
             self.assertFalse(path.exists())
 
@@ -158,7 +164,7 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn(b"fixture-key", path.read_bytes())
             domain = f"gui/{install.os.getuid()}"
             run.assert_called_once_with("launchctl", "bootstrap", domain, path)
-            with patch.object(install.sp, "run", return_value=install.sp.CompletedProcess([], 0)):
+            with patch.object(install.sp, "run", side_effect=launchd_jobs()):
                 drey_service.remove_watch()
             self.assertEqual(run.call_args, call("launchctl", "bootout", domain + "/" + job["Label"]))
             self.assertFalse(path.exists())
