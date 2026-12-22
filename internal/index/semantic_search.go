@@ -43,7 +43,7 @@ func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, c
 	if err != nil {
 		return WorktreeState{}, nil, nil, err
 	}
-	if len(hidden) == 0 {
+	if len(notSearched) == 0 {
 		state.Coverage = CoverageExact
 	}
 	return state, notSearched, matches, nil
@@ -80,7 +80,7 @@ func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, c
 	if err != nil {
 		return "", "", nil, nil, err
 	}
-	if len(hidden) == 0 {
+	if len(notSearched) == 0 {
 		coverage = CoverageExact
 	}
 	return coverage, view.Version, notSearched, matches, nil

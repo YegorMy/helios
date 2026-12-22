@@ -107,11 +107,11 @@ step fails, Helios does not substitute local results. An empty candidate set
 skips reranking.
 
 * `exact`: every selected file of the requested version was searched. This says nothing about relevance.
-* `base_only`: this worktree or commit has no index of its own, so Helios searched the shared base.
-* `stale`: it has an index, but the files have changed since.
-* `unavailable`: no search took place. Check your selected revision, profile and last preparation.
+* `base_only`: this worktree or commit has no index of its own, and some of its files differ from the shared base that Helios searched.
+* `stale`: it has an index, but some files have changed since.
+* `unavailable`: the search could not be completed. Check `semantic.reason`.
 
-With `base_only` and `stale`, files that differ from the index are left out entirely, including their old functions. `semantic.not_searched` gives their number and up to 20 paths. Read those files directly or use `lsp_search`: vector search can't find code that first appeared in a patch without its own index.
+With `base_only` and `stale`, selected files of the requested version that differ from the index are left out entirely, including their old functions. `semantic.not_searched` gives their number and up to 20 paths. Read those files directly or use `lsp_search`: vector search can't find code that first appeared in a patch without its own index.
 
 Read `path` from `line` through `end_line` in each promising hit. If you
 now need callers, use `lsp_search` on that version. For cost tracking use
