@@ -59,7 +59,7 @@ To trace which entry points share this behavior, ask `lsp_search`:
 
 **What a good answer explains:** [the candidate pool](../internal/research/semantic.go#L57-L60)
 can be larger than the output. [Voyage's request](../internal/semantic/voyage.go#L113-L123)
-asks for at most six. [The output loop](../internal/research/semantic.go#L113-L125)
+asks for at most six. [The output loop](../internal/research/semantic.go#L115-L127)
 also stops at six and skips hits that push the serialized list past 3,000
 characters. So even six is not guaranteed. [Both entry points](../cmd/helios/main.go#L158-L169)
 use the same [`Vector` function](../internal/research/search.go#L35-L48).

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/YegorMy/helios/internal/catalog"
 	"github.com/YegorMy/helios/internal/semantic"
@@ -18,10 +19,11 @@ type SemanticSearchRequest struct {
 	Filter func(semantic.Occurrence) bool
 }
 
-func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, tree source.Worktree, request SemanticSearchRequest) (WorktreeState, []semantic.Match, error) {
+// The returned paths are changed files left out of the search; deletions are not listed.
+func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, tree source.Worktree, request SemanticSearchRequest) (WorktreeState, []string, []semantic.Match, error) {
 	capture, err := s.captureWorktree(ctx, c, contract, tree, func(string, []byte) error { return nil })
 	if err != nil {
-		return WorktreeState{}, nil, err
+		return WorktreeState{}, nil, nil, err
 	}
 	state := semanticWorktreeState(capture)
 	name := capture.Address.String()
@@ -29,43 +31,59 @@ func (s Store) SearchSemanticWorktree(ctx context.Context, c *catalog.Catalog, c
 		name = ""
 	}
 	hidden := make(map[string]struct{}, len(capture.Delta.Changes))
+	var notSearched []string
 	for _, change := range capture.Delta.Changes {
 		hidden[change.Path] = struct{}{}
+		if !change.Deleted {
+			notSearched = append(notSearched, change.Path)
+		}
 	}
+	sort.Strings(notSearched)
 	matches, err := searchSemanticView(ctx, c, capture.Previous.FamilyID, name, hidden, request)
 	if err != nil {
-		return WorktreeState{}, nil, err
+		return WorktreeState{}, nil, nil, err
 	}
-	return state, matches, nil
+	if len(hidden) == 0 {
+		state.Coverage = CoverageExact
+	}
+	return state, notSearched, matches, nil
 }
 
-func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string, request SemanticSearchRequest) (string, string, []semantic.Match, error) {
+func (s Store) SearchSemanticRevision(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string, request SemanticSearchRequest) (string, string, []string, []semantic.Match, error) {
 	selection, policy, err := s.captureSelection()
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	view, name, coverage, err := selectSemanticRevisionView(ctx, c, contract, address, sha)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	if err := checkSelectionPolicy(policy, view); err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	hidden := make(map[string]struct{})
+	var notSearched []string
 	if view.Version != sha {
 		_, err := source.ReadDelta(ctx, s.Repo, view.Version, sha, selection, func(change source.Change) error {
 			hidden[change.Path] = struct{}{}
+			if !change.Deleted {
+				notSearched = append(notSearched, change.Path)
+			}
 			return nil
 		})
 		if err != nil {
-			return "", "", nil, err
+			return "", "", nil, nil, err
 		}
 	}
+	sort.Strings(notSearched)
 	matches, err := searchSemanticView(ctx, c, view.FamilyID, name, hidden, request)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
-	return coverage, view.Version, matches, nil
+	if len(hidden) == 0 {
+		coverage = CoverageExact
+	}
+	return coverage, view.Version, notSearched, matches, nil
 }
 
 func selectSemanticRevisionView(ctx context.Context, c *catalog.Catalog, contract semantic.Contract, address source.Address, sha string) (catalog.View, string, string, error) {

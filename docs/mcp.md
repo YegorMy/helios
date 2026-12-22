@@ -117,8 +117,9 @@ to isolate client setup from language server issues.
 [Worked examples: from a question to a source-backed answer](agent-examples.md)
 
 > Use text search for exact strings. If you only know behavior and this project
-> allows remote search, ask `vector_search` and read the matching code. For
-> relationships, use `lsp_search` at the same revision. Distinguish direct
+> allows remote search, ask `vector_search` and read the matching code. If the
+> answer has `semantic.not_searched`, read those files too: they were not
+> searched. For relationships, use `lsp_search` at the same revision. Distinguish direct
 > calls from callbacks and interface dispatch. To explain an actual setting,
 > find where it is assigned, not just where it is validated. Cite the relevant
 > source lines. Stop once you can answer.

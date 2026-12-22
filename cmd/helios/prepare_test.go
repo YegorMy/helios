@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -116,7 +117,8 @@ func TestPrepareSemanticBase(t *testing.T) {
 		t.Fatalf("shown: %+v", shown)
 	}
 	stale := vector(`{"question":"new second first","revision":"` + a + `"}`)
-	if stale.Semantic.Status != "base_only" || len(stale.Hits) != 0 {
+	if stale.Semantic.Status != "base_only" || len(stale.Hits) != 0 ||
+		stale.Semantic.NotSearched == nil || stale.Semantic.NotSearched.Files != 1 || !reflect.DeepEqual(stale.Semantic.NotSearched.Paths, []string{"a.md"}) {
 		t.Fatalf("old revision: %+v", stale)
 	}
 	git("checkout", "-qb", "topic", b)

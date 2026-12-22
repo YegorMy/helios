@@ -59,7 +59,7 @@ git grep -nF 'CandidateLimit' HEAD -- '*.go' ':!*_test.go'
 
 **Что важно объяснить:** [кандидатов](../internal/research/semantic.go#L57-L60)
 может быть больше, чем результатов. [В запросе к Voyage](../internal/semantic/voyage.go#L113-L123)
-Helios просит не больше шести. [При сборке ответа](../internal/research/semantic.go#L113-L125)
+Helios просит не больше шести. [При сборке ответа](../internal/research/semantic.go#L115-L127)
 он останавливается на шести и пропускает элементы, с которыми JSON списка
 превысил бы 3000 символов. Поэтому даже шесть не гарантированы.
 [Оба интерфейса](../cmd/helios/main.go#L158-L169) используют одну

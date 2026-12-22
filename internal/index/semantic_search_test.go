@@ -3,8 +3,10 @@ package index
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,17 +43,30 @@ func TestSearchWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseState, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
-	if err != nil || baseState.Coverage != CoverageBaseOnly || baseState.IndexedVersion != head ||
+	baseState, basePaths, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
+	if err != nil || baseState.Coverage != CoverageExact || len(basePaths) != 0 || baseState.IndexedVersion != head ||
 		baseState.CurrentVersion != head || baseState.IndexedDigest != base.ContentDigest ||
 		baseState.CurrentDigest != base.ContentDigest || len(matches) != 1 ||
 		matches[0].Occurrence.Path != "a.md" || matches[0].Occurrence.Text != "quasar distant" {
-		t.Fatalf("base_only state=%+v matches=%+v err=%v", baseState, matches, err)
+		t.Fatalf("unchanged base state=%+v paths=%q matches=%+v err=%v", baseState, basePaths, matches, err)
 	}
-	t.Logf("base_only: %s %q score=%f", matches[0].Occurrence.Path, matches[0].Occurrence.Text, matches[0].Score)
+	t.Logf("unchanged base: %s %q score=%f", matches[0].Occurrence.Path, matches[0].Occurrence.Text, matches[0].Score)
 
 	write("a.md", "quasar quasar distant")
 	write("z.md", "quasar quasar quasar quasar quasar")
+	tree, err = source.ScanWorktree(ctx, repo, store.Selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, changedPaths, changedMatches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
+	if err != nil || changed.Coverage != CoverageBaseOnly || !reflect.DeepEqual(changedPaths, []string{"a.md", "z.md"}) {
+		t.Fatalf("changed state=%+v paths=%q matches=%+v err=%v", changed, changedPaths, changedMatches, err)
+	}
+	for _, match := range changedMatches {
+		if match.Occurrence.Path == "a.md" || match.Occurrence.Path == "z.md" {
+			t.Fatalf("changed file searched: %+v", match)
+		}
+	}
 	address, updated, err := store.UpdateSemanticWorktree(ctx, db, "owner", "", profile, embed)
 	if err != nil {
 		t.Fatal(err)
@@ -78,10 +93,11 @@ func TestSearchWorktree(t *testing.T) {
 	if err != nil || len(capture.Delta.Changes) != 0 {
 		t.Fatalf("exact changes=%v err=%v", capture.Delta.Changes, err)
 	}
-	exact, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
+	exact, exactPaths, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || exact.Address != address || exact.Coverage != CoverageExact ||
 		exact.IndexedVersion != head || exact.CurrentVersion != head ||
 		exact.IndexedDigest != updated.ContentDigest || exact.CurrentDigest != updated.ContentDigest ||
+		len(exactPaths) != 0 ||
 		len(matches) != 1 || matches[0].Occurrence.Path != "z.md" ||
 		matches[0].Occurrence.Text != "quasar quasar quasar quasar quasar" {
 		t.Fatalf("exact state=%+v matches=%+v err=%v", exact, matches, err)
@@ -89,7 +105,7 @@ func TestSearchWorktree(t *testing.T) {
 	t.Logf("exact: %s %q score=%f", matches[0].Occurrence.Path, matches[0].Occurrence.Text, matches[0].Score)
 
 	request.Shown = source.ShownLines{"z.md": {{Start: 1, End: 1}}}
-	filtered, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
+	filtered, _, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || filtered != exact || len(matches) != 1 ||
 		matches[0].Occurrence.Path != "a.md" || matches[0].Occurrence.StartLine != 1 ||
 		matches[0].Occurrence.EndLine != 1 || matches[0].Occurrence.Text != "quasar quasar distant" {
@@ -105,10 +121,11 @@ func TestSearchWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
+	stale, stalePaths, matches, err := store.SearchSemanticWorktree(ctx, db, profile.Contract, tree, request)
 	if err != nil || stale.Address != address || stale.Coverage != CoverageStale ||
 		stale.IndexedVersion != head || stale.CurrentVersion != head ||
 		stale.IndexedDigest != updated.ContentDigest || stale.CurrentDigest == stale.IndexedDigest ||
+		len(stalePaths) != 0 ||
 		len(matches) != 1 || matches[0].Occurrence.Path != "a.md" ||
 		matches[0].Occurrence.Text != "quasar quasar distant" {
 		t.Fatalf("stale state=%+v matches=%+v err=%v", stale, matches, err)
@@ -165,7 +182,7 @@ func TestSearchRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := store.SearchSemanticRevision(ctx, db, profile.Contract, addressA, shaA, request); err == nil {
+	if _, _, _, _, err := store.SearchSemanticRevision(ctx, db, profile.Contract, addressA, shaA, request); err == nil {
 		t.Fatal("search without index succeeded")
 	}
 	if queryCalls != 0 {
@@ -203,23 +220,23 @@ func TestSearchRevision(t *testing.T) {
 	if err != nil || resolvedRef != refAddress || shaC != c {
 		t.Fatalf("ref address=%+v sha=%s err=%v", resolvedRef, shaC, err)
 	}
-	check := func(label string, address source.Address, target, wantCoverage, wantVersion, wantPath, wantText string) {
+	check := func(label string, address source.Address, target, wantCoverage, wantVersion string, wantPaths []string, wantPath, wantText string) {
 		t.Helper()
-		coverage, indexed, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, address, target, request)
-		if err != nil || coverage != wantCoverage || indexed != wantVersion || len(matches) != 1 ||
+		coverage, indexed, paths, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, address, target, request)
+		if err != nil || coverage != wantCoverage || indexed != wantVersion || !reflect.DeepEqual(paths, wantPaths) || len(matches) != 1 ||
 			matches[0].Occurrence.Path != wantPath || matches[0].Occurrence.Text != wantText {
-			t.Fatalf("%s target=%s coverage=%s indexed=%s matches=%+v err=%v", label, target, coverage, indexed, matches, err)
+			t.Fatalf("%s target=%s coverage=%s indexed=%s paths=%q matches=%+v err=%v", label, target, coverage, indexed, paths, matches, err)
 		}
 		t.Logf("%s target=%s indexed=%s coverage=%s match=%s:%d-%d %q score=%f", label, target, indexed, coverage, matches[0].Occurrence.Path, matches[0].Occurrence.StartLine, matches[0].Occurrence.EndLine, matches[0].Occurrence.Text, matches[0].Score)
 	}
 	best := "quasar quasar quasar quasar quasar\nquasar"
-	check("pinned B", resolvedCommit, shaB, CoverageExact, b, "a.md", best)
+	check("pinned B", resolvedCommit, shaB, CoverageExact, b, nil, "a.md", best)
 	if queryCalls != 1 {
 		t.Fatalf("pinned search called query %d times", queryCalls)
 	}
-	check("resolved ref B", refAddress, refB, CoverageExact, b, "a.md", best)
+	check("resolved ref B", refAddress, refB, CoverageExact, b, nil, "a.md", best)
 	request.Shown = source.ShownLines{"a.md": {{Start: 2, End: 2}}}
-	coverage, indexed, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request)
+	coverage, indexed, _, matches, err := store.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request)
 	if err != nil || coverage != CoverageExact || indexed != b || len(matches) != 1 ||
 		matches[0].Occurrence.Path != "a.md" || matches[0].Occurrence.StartLine != 3 ||
 		matches[0].Occurrence.EndLine != 4 || matches[0].Occurrence.Text != "quasar quasar distant\nother" {
@@ -227,11 +244,11 @@ func TestSearchRevision(t *testing.T) {
 	}
 	t.Logf("filtered B: %s:%d-%d %q score=%f", matches[0].Occurrence.Path, matches[0].Occurrence.StartLine, matches[0].Occurrence.EndLine, matches[0].Occurrence.Text, matches[0].Score)
 	request.Shown = nil
-	check("ref C before advance", resolvedRef, shaC, CoverageStale, b, "z.md", "quasar distant")
+	check("ref C before advance", resolvedRef, shaC, CoverageStale, b, nil, "z.md", "quasar distant")
 	changedPolicy := store
 	changedPolicy.MaxFileBytes--
 	beforePolicy := queryCalls
-	if _, _, _, err := changedPolicy.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request); err == nil {
+	if _, _, _, _, err := changedPolicy.SearchSemanticRevision(ctx, db, profile.Contract, resolvedCommit, shaB, request); err == nil {
 		t.Fatal("exact search with changed selection succeeded")
 	}
 	if queryCalls != beforePolicy {
@@ -240,8 +257,21 @@ func TestSearchRevision(t *testing.T) {
 	if _, err := store.AdvanceSemanticBase(ctx, db, c, "", profile, embed); err != nil {
 		t.Fatal(err)
 	}
-	check("ref C after advance", resolvedRef, shaC, CoverageExact, c, "z.md", "quasar distant")
-	check("pinned B after advance", resolvedCommit, shaB, CoverageExact, b, "a.md", best)
-	check("resolved ref B after advance", refAddress, refB, CoverageExact, b, "a.md", best)
+	check("ref C after advance", resolvedRef, shaC, CoverageExact, c, nil, "z.md", "quasar distant")
+	check("pinned B after advance", resolvedCommit, shaB, CoverageExact, b, nil, "a.md", best)
+	check("resolved ref B after advance", refAddress, refB, CoverageExact, b, nil, "a.md", best)
+	if out, err := exec.Command("git", "-C", repo, "commit", "--allow-empty", "-qm", "D").CombinedOutput(); err != nil {
+		t.Fatalf("empty commit: %s: %v", out, err)
+	}
+	dOut, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shaD := strings.TrimSpace(string(dOut))
+	resolvedD, _, err := source.ResolveCommitSource(ctx, repo, shaD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("empty commit D", resolvedD, shaD, CoverageExact, c, nil, "z.md", "quasar distant")
 	t.Logf("A=%s B=%s C=%s", a, b, c)
 }

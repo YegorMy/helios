@@ -43,11 +43,18 @@ type Usage struct {
 }
 
 type Coverage struct {
-	Status        string `json:"status"`
-	Revision      string `json:"revision,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	IndexedDigest string `json:"indexed_digest,omitempty"`
-	CurrentDigest string `json:"current_digest,omitempty"`
+	Status        string       `json:"status"`
+	Revision      string       `json:"revision,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+	IndexedDigest string       `json:"indexed_digest,omitempty"`
+	CurrentDigest string       `json:"current_digest,omitempty"`
+	NotSearched   *NotSearched `json:"not_searched,omitempty"`
+}
+
+// NotSearched counts changed files left out of the search; Paths holds the first 20.
+type NotSearched struct {
+	Files int      `json:"files"`
+	Paths []string `json:"paths"`
 }
 
 type Hit struct {

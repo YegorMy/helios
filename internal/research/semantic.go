@@ -83,13 +83,15 @@ func semanticCandidates(ctx context.Context, q VectorQuery, store index.Store, t
 	}
 	var coverage Coverage
 	var matches []semantic.Match
+	var notSearched []string
 	if target.tree != nil {
 		var state index.WorktreeState
-		state, matches, err = store.SearchSemanticWorktree(ctx, db, profile.Contract, *target.tree, request)
+		state, notSearched, matches, err = store.SearchSemanticWorktree(ctx, db, profile.Contract, *target.tree, request)
 		coverage = Coverage{Status: state.Coverage, Revision: state.IndexedVersion, IndexedDigest: state.IndexedDigest, CurrentDigest: state.CurrentDigest}
 	} else {
-		coverage.Status, coverage.Revision, matches, err = store.SearchSemanticRevision(ctx, db, profile.Contract, target.address, target.sha, request)
+		coverage.Status, coverage.Revision, notSearched, matches, err = store.SearchSemanticRevision(ctx, db, profile.Contract, target.address, target.sha, request)
 	}
+	coverage.NotSearched = newNotSearched(notSearched)
 	if queryErr != nil {
 		return unavailable(err.Error())
 	}
@@ -127,4 +129,15 @@ func semanticCandidates(ctx context.Context, q VectorQuery, store index.Store, t
 		return Coverage{}, err
 	}
 	return coverage, nil
+}
+
+// newNotSearched keeps the full count and the first 20 paths of changed files left out of the search.
+func newNotSearched(paths []string) *NotSearched {
+	if len(paths) == 0 {
+		return nil
+	}
+	if len(paths) > 20 {
+		return &NotSearched{Files: len(paths), Paths: paths[:20]}
+	}
+	return &NotSearched{Files: len(paths), Paths: paths}
 }
