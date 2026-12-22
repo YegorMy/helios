@@ -139,6 +139,86 @@ class InstallerTests(unittest.TestCase):
                 call("systemctl", "--user", "daemon-reload"),
             ])
 
+    def test_watch_launch_agent(self):
+        env = dict(HOME=str(self.repo), PATH="/opt/node/bin:/usr/bin", VOYAGEAI_API_KEY="fixture-key",
+                   XDG_CACHE_HOME=str(self.repo / "cache"), XDG_CONFIG_HOME="")
+        with patch.object(install.sys, "platform", "darwin"), patch.object(drey_service, "run") as run, \
+                patch.dict(install.os.environ, env):
+            drey_service.start_watch(self.repo, drey_service.watch_env())
+            path = drey_service.watch_file()
+            job = plistlib.loads(path.read_bytes())
+            self.assertEqual(job["Label"], "com.github.YegorMy.helios.watch")
+            self.assertEqual(job["ProgramArguments"], [str(self.repo / "helios"), "watch", "--serve",
+                                                       "--code-chunk", str(self.repo / "code-chunk/index.mjs")])
+            self.assertEqual(job["EnvironmentVariables"],
+                             {"PATH": env["PATH"], "XDG_CACHE_HOME": env["XDG_CACHE_HOME"]})
+            self.assertTrue(job["KeepAlive"])
+            self.assertEqual(job["StandardOutPath"], str(self.repo / "watch.log"))
+            self.assertEqual(job["StandardErrorPath"], str(self.repo / "watch.log"))
+            self.assertNotIn(b"fixture-key", path.read_bytes())
+            domain = f"gui/{install.os.getuid()}"
+            run.assert_called_once_with("launchctl", "bootstrap", domain, path)
+            with patch.object(install.sp, "run", return_value=install.sp.CompletedProcess([], 0)):
+                drey_service.remove_watch()
+            self.assertEqual(run.call_args, call("launchctl", "bootout", domain + "/" + job["Label"]))
+            self.assertFalse(path.exists())
+
+    def test_watch_systemd_unit(self):
+        env = dict(HOME=str(self.repo), PATH="/opt/node/bin:/usr/bin", VOYAGEAI_API_KEY="fixture-key",
+                   XDG_CONFIG_HOME=str(self.repo / "config"), XDG_CACHE_HOME="")
+        with patch.object(install.sys, "platform", "linux"), patch.object(drey_service, "run"), \
+                patch.dict(install.os.environ, env):
+            drey_service.start_watch(self.repo, drey_service.watch_env())
+            unit = (self.repo / "config/systemd/user/helios-watch.service").read_text()
+            self.assertIn(f'ExecStart=:"{self.repo / "helios"}" watch --serve --code-chunk '
+                          f'"{self.repo / "code-chunk/index.mjs"}"\n', unit)
+            self.assertIn(f'Environment="PATH={env["PATH"]}"', unit)
+            self.assertIn(f'Environment="XDG_CONFIG_HOME={env["XDG_CONFIG_HOME"]}"', unit)
+            self.assertIn("Restart=always", unit)
+            self.assertNotIn("fixture-key", unit)
+
+    def test_watch_waits_for_a_new_pass(self):
+        with patch.object(drey_service, "_registered"), patch.object(drey_service.time, "sleep"), \
+                patch.object(drey_service, "last_pass", side_effect=["old", "new"]) as passes:
+            drey_service.watch_status("helios", {}, True, "old")
+            self.assertEqual(passes.call_count, 2)
+        with patch.object(drey_service, "_registered"), \
+                patch.object(drey_service.time, "monotonic", side_effect=[0, 11]), \
+                patch.object(drey_service, "last_pass", return_value="old"):
+            with self.assertRaisesRegex(ValueError, "no pass"):
+                drey_service.watch_status("helios", {}, True, "old")
+
+    def test_update_restarts_watch(self):
+        state = dict(source=str(Path(__file__).resolve().parents[1]), languages=[], vector=False,
+                     clients=[], watch=True, watch_env={"PATH": "/usr/bin"})
+        events = []
+
+        def build(*args, **kw):
+            Path(args[3]).write_text("new")
+
+        def replaced():
+            path = install.ROOT / "helios"
+            return path.exists() and path.read_text() == "new"
+
+        with patch.object(install, "STATE", self.repo / "install.json"), \
+                patch.object(install.shutil, "which", return_value="/bin/tool"), \
+                patch.object(install, "run", side_effect=build), patch.object(install, "doctor"), \
+                patch.object(install, "drey_service") as service:
+            service.remove_watch.side_effect = lambda: events.append(("stop", replaced()))
+            service.start_watch.side_effect = lambda *args: events.append(("start", replaced()))
+            install.install(state, update=True)
+        self.assertEqual(events, [("stop", False), ("start", True)])
+
+    def test_watch_selection(self):
+        for args, watch, vector in [(["--watch"], True, True), (["--all"], False, True),
+                                    (["--vector"], False, True), (["--cli-only"], False, False)]:
+            with patch.object(install.sys, "argv", ["install.sh", *args]):
+                chosen = install.options()
+                self.assertEqual((chosen["watch"], chosen["vector"]), (watch, vector), args)
+        with patch.object(install.sys, "argv", ["install.sh", "--cli-only", "--watch"]), \
+                patch.object(install.sys, "stderr"), self.assertRaises(SystemExit):
+            install.options()
+
     def test_service_selection(self):
         for args, expected in [(["--all", "--service"], True), (["--languages", "python"], False),
                                (["--all"], False), (["--vector"], False),

@@ -41,7 +41,7 @@ For one [trusted project](https://developers.openai.com/codex/config-basic/), ad
 [mcp_servers.helios]
 command = "/absolute/path/to/helios"
 args = ["mcp", "--repo", "/absolute/path/to/repo"]
-# Voyage AI only:
+# Voyage AI with the key in the environment:
 # env_vars = ["VOYAGEAI_API_KEY"]
 ```
 
@@ -105,11 +105,12 @@ to isolate client setup from language server issues.
 - **Wrong version?** Check `revision`. Add `"worktree":true` alongside
   `requests` or `question` for saved changes. Check [index coverage](voyage.md)
   separately. Restart the client process after editing Helios settings.
-- **Using Voyage AI?** The server process needs `VOYAGEAI_API_KEY` in its
-  environment. Forward the variable by name where supported (see Codex above)
-  or use the client's secret management. Never paste the key into a prompt,
-  a checked-in config or a CLI argument. Avoid repeating a paid query just
-  to test both interfaces.
+- **Using Voyage AI?** The server reads the key stored with
+  [`helios key`](voyage.md#3-authorize-and-prepare) in the system keyring, so
+  passing a variable is optional. `VOYAGEAI_API_KEY` in the server environment
+  takes precedence; forward it by name where supported (see Codex above).
+  Never paste the key into a prompt, a checked-in config or a CLI argument.
+  Avoid repeating a paid query just to test both interfaces.
 
 ## A short instruction for your agent
 

@@ -14,7 +14,7 @@ No language server is required. For navigation without this setup use
 | --- | --- |
 | `prepare` | Selected code chunks and their context for embedding |
 | `vector` or MCP `vector_search` | Question for embedding; question, instructions, selected chunks and metadata such as relative paths for reranking |
-| Optional `watch` | Index updates that can include **uncommitted** code |
+| Optional `watch` service | Code to build a missing index and update it, including **uncommitted** edits in connected folders |
 
 All three can cost money. Use only code and questions you may share.
 Do not rely on file selection to detect secrets. This describes Helios,
@@ -71,10 +71,17 @@ Linked worktrees share this file.
 Review [Voyage pricing](https://docs.voyageai.com/docs/pricing) and
 [get an API key](https://docs.voyageai.com/docs/api-key-and-installation).
 Leave `semantic.allow_voyage` false until you have reviewed the selection.
-To proceed, set it to `true` and supply **`VOYAGEAI_API_KEY`** through the
-process environment, for example from your secret manager. The CLI and
-[MCP server](mcp.md#verify) each need it. Never put a key in this file,
-a tool call or a committed script. Restart MCP after editing settings.
+To proceed, set it to `true` and provide a key. Copy it, then store it in the
+system keyring (Keychain on macOS, Secret Service on Linux):
+
+```sh
+pbpaste | helios key   # macOS; on Linux pipe it from your secret manager
+```
+
+The CLI, [MCP server](mcp.md#verify) and watch service read it there.
+**`VOYAGEAI_API_KEY`**, when set in a process environment, takes precedence.
+Never put a key in this file, a tool call or a committed script. Restart MCP
+after editing settings.
 
 ```sh
 helios prepare --repo "$repo" --code-chunk "$chunk"
@@ -107,14 +114,38 @@ error does not imply zero cost.
 
 ## Optional: keep saved edits searchable
 
-Only if sending edits is acceptable, run after the initial preparation:
+Only if sending edits is acceptable. One background service watches every
+connected folder. Install it with `./install.sh --watch`, then connect a
+working tree:
 
 ```sh
-helios watch --repo "$repo" --worktree "$repo" --code-chunk "$chunk"
+helios watch --folder "$repo"
+helios watch --list
+helios watch --remove "$repo"
 ```
 
-Keep it in the foreground. Query with `"worktree":true`. Compare the
-indexed and current digests in `semantic`. Stop with Ctrl+C. A failed
-paid update can pause further paid work; inspect the error before a
-manual restart, since retrying may incur another charge.
+Without the installed service, run `helios watch --serve --code-chunk "$chunk"`
+in a terminal and stop it with Ctrl+C. Query with `"worktree":true` and compare
+the indexed and current digests in `semantic`.
+
+- The service builds a missing index and updates it itself. The `max_tokens`
+  ceiling does not apply to it, and it does not wait for confirmation.
+- Connected folders are listed in `helios/watch.json`, next to the `projects/`
+  directory shown by `config-path`. `interval` there sets the pause between
+  passes (default `"1m"`); the service rereads the file on every pass.
+- A project without settings gets them from the `project` template in that
+  file: `semantic` and `storage`, plus `base_ref` from the default branch of
+  `origin` or `--base-ref refs/...`. With `allow_voyage: true` in the template, the code of every newly connected folder is sent to Voyage in
+  full, as selected, including uncommitted edits. To limit the selection,
+  create the project settings first (the `config-path` file with `source_root`,
+  `exclude`, `base_ref`, `semantic` and `storage`), then connect the folder:
+  `--folder` does not change an existing file.
+- After a failed paid update the service retries on its own, with a pause that
+  grows from one to ten minutes. Paid batches are saved immediately, so one
+  attempt can charge again for the last batch only, but if saving keeps failing
+  that happens on every attempt. The pause is held in memory: restarting the
+  service or changing the project's settings or folders starts over.
+- `embedding_tokens` in `--list` counts tokens received from Voyage since
+  `tokens_since`. It is not a bill.
+
 `helios cleanup --repo "$repo"` previews cache removal without applying it.

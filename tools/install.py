@@ -50,16 +50,19 @@ def options():
     p.add_argument("--vector", action="store_true", help="install code-chunk (no indexing)")
     p.add_argument("--service", action="store_true",
                    help="start Drey at login via launchd or systemd --user")
+    p.add_argument("--watch", action="store_true",
+                   help="start Helios Watch at login and install code-chunk")
     p.add_argument("--mcp", default="", help="comma separated: " + ",".join(CLIENTS))
     p.add_argument("--repo", help="trusted Git project for MCP (default: invocation directory)")
     p.add_argument("--cli-only", action="store_true", help="no interactive questions")
     a = p.parse_args()
-    if not (a.all or a.languages or a.vector or a.mcp or a.cli_only or a.service or a.repo):
+    if not (a.all or a.languages or a.vector or a.mcp or a.cli_only or a.service or a.repo or a.watch):
         print("Helios CLI + stdio MCP. Leave selections blank to skip.")
         a.languages = input("Languages (go,rust,python,typescript): ").strip()
         if a.languages:
             a.service = input("Run Drey as a login service for this user? [y/N] ").lower() == "y"
         a.vector = input("Install code-chunk for vector search? [y/N] ").lower() == "y"
+        a.watch = input("Run Helios Watch as a login service (installs code-chunk)? [y/N] ").lower() == "y"
         a.mcp = input("Clients (claude,codex,desktop,cursor,vscode,opencode): ").strip()
         if a.mcp:
             a.repo = input("Trusted repo path [current directory]: ").strip() or None
@@ -73,7 +76,7 @@ def options():
 
     clients = select(a.mcp, CLIENTS)
     langs = select(a.languages, SERVERS)
-    if a.cli_only and (clients or langs or a.vector or a.all):
+    if a.cli_only and (clients or langs or a.vector or a.all or a.watch):
         p.error("--cli-only cannot be combined with components")
     if a.all:
         langs = list(SERVERS)
@@ -86,8 +89,8 @@ def options():
         if "desktop" in clients and sys.platform != "darwin":
             p.error("Claude Desktop automatic configuration is macOS only")
     return dict(source=str(Path(__file__).resolve().parents[1]) if a.source else None, languages=langs,
-                vector=a.vector or a.all, clients=clients, repo=repo,
-                service=a.service)
+                vector=a.vector or a.all or a.watch, clients=clients, repo=repo,
+                service=a.service, watch=a.watch)
 
 
 def build_drey(stage):
@@ -206,7 +209,7 @@ def client(name, repo, remove=False, created=False):
     return created
 
 
-def doctor(state, starting=False):
+def doctor(state, starting=False, previous=None):
     run(BIN, "--help", stdout=sp.DEVNULL)
     print("OK CLI:", BIN)
     if state["languages"]:
@@ -224,6 +227,8 @@ def doctor(state, starting=False):
         module = ROOT / "code-chunk/index.mjs"
         run("node", module, stdin=sp.DEVNULL)
         print("OK --code-chunk", module)
+    if state.get("watch"):
+        drey_service.watch_status(BIN, state["watch_env"], starting, previous)
     for name in state["clients"]:
         print("Registered at install:", name, state["repo"])
 
@@ -232,6 +237,7 @@ def install(state, update=False):
     src = Path(state["source"]) if state["source"] else Path(__file__).resolve().parents[1]
     langs = state["languages"]
     service = state.get("service", False)
+    watch = state.get("watch", False)
     if not update and (ROOT.exists() or BIN.exists() or BIN.is_symlink()):
         raise ValueError(f"existing installation: {ROOT} or {BIN}; use helios update or move it first")
     if langs and CONFIG.exists() and read(CONFIG) != state.get("config"):
@@ -241,7 +247,7 @@ def install(state, update=False):
         needs.append("go")
     if state["source"] and langs:
         needs += ["cargo", "rustc"]
-    if service:
+    if service or watch:
         drey_service.check_manager()
     if state["vector"] or {"python", "typescript"}.intersection(langs):
         needs += ["node", "npm"]
@@ -267,6 +273,8 @@ def install(state, update=False):
             run("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", cwd=chunk)
             run("node", chunk / "index.mjs", stdin=sp.DEVNULL)
         ROOT.mkdir(exist_ok=True)
+        if watch and update:
+            drey_service.remove_watch()
         if langs:
             if service and update:
                 drey_service.remove(state["config"])
@@ -292,9 +300,15 @@ def install(state, update=False):
         BIN.symlink_to(ROOT / "helios")
         requested, state["clients"] = state["clients"], []
         state["created"] = []
+        if watch:
+            state["watch_env"] = drey_service.watch_env()
     write(STATE, state)
     if service:
         drey_service.start(state["config"])
+    previous = None
+    if watch:
+        previous = drey_service.last_pass(BIN, state["watch_env"])
+        drey_service.start_watch(ROOT, state["watch_env"])
     if not update:
         for name in requested:
             print("Registering", name, "(on failure, helios uninstall removes completed steps)")
@@ -302,8 +316,9 @@ def install(state, update=False):
                 state["created"].append(name)
             state["clients"].append(name)
             write(STATE, state)
-    doctor(state, starting=True)
-    print("Add ~/.local/bin to PATH. No indexing or Voyage requests were made.")
+    doctor(state, starting=True, previous=previous)
+    print("Add ~/.local/bin to PATH.", "The watch service indexes connected folders; connect new ones "
+          "with helios watch --folder DIR." if watch else "No indexing or Voyage requests were made.")
 
 
 def main():
@@ -328,6 +343,8 @@ def main():
     elif action == "uninstall":
         if state.get("service"):
             drey_service.remove(state["config"])
+        if state.get("watch"):
+            drey_service.remove_watch()
         for name in list(state["clients"]):
             client(name, Path(state["repo"]), remove=True, created=name in state["created"])
             state["clients"].remove(name)

@@ -60,6 +60,7 @@ take the same component options:
 ./install.sh --all --service         # four language servers + code-chunk, Drey at login
 ./install.sh --languages go,rust --mcp claude,codex --repo /absolute/path/to/trusted/project
 ./install.sh --vector                # CLI, MCP server and code-chunk only
+./install.sh --watch                 # the same plus Helios Watch at login
 ./install.sh --cli-only              # CLI and MCP server only
 ```
 
@@ -67,9 +68,12 @@ Add `~/.local/bin` to PATH. Helios includes the go-lsp fork in go.mod.
 Choose from `go,rust,python,typescript` (TypeScript includes JS).
 Missing gopls, rust-analyzer, Pyright and TypeScript servers are installed
 via Go, rustup (active toolchain) or npm. Node and npm are needed for
-Python, TypeScript and `--vector`. Downloads may occur. No indexing or
-Voyage calls. For [vector setup](docs/voyage.md), pass
+Python, TypeScript, `--vector` and `--watch`. Downloads may occur. Without
+`--watch` there is no indexing and there are no Voyage calls; with it the
+service starts indexing already connected folders at once. For
+[vector setup](docs/voyage.md), pass `prepare` and `watch --serve`
 `--code-chunk "$HOME/.local/libexec/helios-managed/code-chunk/index.mjs"`.
+The installed service already has this path.
 
 Only `--mcp` or an interactive choice registers clients. [Client scopes](docs/mcp.md):
 `claude` uses the Claude Code CLI locally; `desktop` edits Claude Desktop
@@ -79,7 +83,7 @@ with comments. Default target: the Git root where you invoke the installer.
 
 ```sh
 helios --version    # same version as the MCP server
-helios doctor       # check binaries and config, list recorded registrations
+helios doctor       # check binaries, config and services, list recorded registrations
 helios update       # latest release, even after a version-specific install
 helios uninstall    # remove managed files and registrations
 ```
@@ -97,11 +101,19 @@ Keep the checkout for updates; switch to the desired revision first.
 For agents running concurrent commands, add `--service` to `--languages` or
 `--all`. This starts [Drey as a login service](docs/lsp.en.md#managed-service)
 via a macOS LaunchAgent or Linux `systemd --user`. Otherwise Drey starts
-on demand. Finish active requests before updating or removing. Updates keep
-your drey.toml and service choice, restarting only a managed service.
-Uninstall unregisters the service. If Claude Code or the project is gone,
+on demand.
+
+`--watch` separately installs the [Helios Watch](docs/voyage.md#optional-keep-saved-edits-searchable)
+service and code-chunk; `--all` does not include it. It updates the indexes of
+folders connected with `helios watch --folder` and uses the `PATH` from install
+time. With VoyageAI, read what it sends first.
+
+Finish active requests before updating or removing. Updates keep
+your drey.toml and service choice, restarting only managed services.
+Uninstall unregisters the services. If Claude Code or the project is gone,
 uninstall warns and continues; you may need to remove its MCP entry manually.
-Uninstall keeps shared toolchains, project search settings and indexes.
+Uninstall keeps shared toolchains, project search settings, `watch.json`,
+indexes and the key in the system keyring.
 Existing unmanaged binaries or LSP settings are not replaced. If client
 registration fails, uninstall before retrying.
 

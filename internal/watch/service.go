@@ -125,6 +125,12 @@ func (s *service) pass(ctx context.Context, folders []string, projects map[strin
 				s.folder(root).Project = common
 			}
 		}
+		// Nobody updates a project without available folders.
+		for common, entry := range s.status.Projects {
+			if _, ok := trees[common]; !ok {
+				entry.State, entry.Error, entry.PlannedTokens = waiting, "", 0
+			}
+		}
 	})
 	for common, roots := range trees {
 		slices.Sort(roots)

@@ -255,6 +255,12 @@ func TestServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "missing tree", states(current, missing))
+	if err := os.RemoveAll(f.repo); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "project without folders", func(l List) bool {
+		return states(missing, missing)(l) && len(l.Projects) == 1 && l.Projects[0].State == waiting && l.Projects[0].Error == ""
+	})
 	stop()
 }
 
