@@ -122,3 +122,44 @@ to isolate client setup from language server issues.
 > calls from callbacks and interface dispatch. To explain an actual setting,
 > find where it is assigned, not just where it is validated. Cite the relevant
 > source lines. Stop once you can answer.
+
+## When an agent configures a project
+
+> `helios config-path --repo <Git root>` prints the settings path. All
+> worktrees of a repository share this file. Change only the fields you need
+> and keep the rest. Without the file, Helios uses the whole repository.
+>
+> `source_root` narrows only vector search; LSP sees the whole repository.
+> Don't change `source_root` to expose `tsconfig.json`, `go.mod` or tests.
+> `exclude` applies to both searches: keep project configs and any tests whose
+> calls you need. If a vector index already exists, ask the owner before
+> changing `source_root` or `exclude`: that index will stop updating, and
+> a new one may cost money.
+>
+> TypeScript picks the `tsconfig.json` or `jsconfig.json` nearest to the file.
+> If Rust can't find a nested `Cargo.toml`, add it to `linkedProjects`.
+> If Python can't resolve imports from a nested directory, add that directory
+> to `extraPaths`. Paths are relative to the Git root.
+>
+> Then restart the Helios MCP server and ask for `references` to a function
+> whose call you have already seen in the code. If the answer is `ok` with 0,
+> the setting is still wrong.
+
+Rust and Python example; see [LSP setup](lsp.en.md#optional-project-settings) for other fields:
+
+```json
+{
+  "lsp": {
+    "servers": {
+      "rust-analyzer": {
+        "initialization_options": {"linkedProjects": ["tools/app/Cargo.toml"]}
+      },
+      "pyright": {
+        "configuration": {
+          "python.analysis": {"extraPaths": ["services/shared"]}
+        }
+      }
+    }
+  }
+}
+```
