@@ -41,16 +41,23 @@ func (s Store) UpdateBase(ctx context.Context, options *BaseSemanticOptions) (Ba
 		result.Semantic.Err = fmt.Errorf("semantic catalog and embed function are required")
 		return result, nil
 	}
-	view, err := options.Catalog.View(ctx, options.Profile.Contract, "")
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			err = fmt.Errorf("semantic base is not prepared for this profile: %w", err)
-		}
-		result.Semantic.Err = err
-		return result, nil
-	}
-	result.Semantic = s.updateSemanticBase(ctx, sha, *options, view)
+	result.Semantic = s.syncBase(ctx, sha, *options)
 	return result, nil
+}
+
+// syncBase builds the missing semantic base or advances it to sha.
+func (s Store) syncBase(ctx context.Context, sha string, options BaseSemanticOptions) BaseSemanticResult {
+	view, err := options.Catalog.View(ctx, options.Profile.Contract, "")
+	if errors.Is(err, sql.ErrNoRows) {
+		base := s
+		base.Repo = s.common
+		build, err := base.BuildSemanticBase(ctx, options.Catalog, sha, options.Module, options.Profile, options.Embed)
+		return BaseSemanticResult{Updated: err == nil, Build: build, Err: err}
+	}
+	if err != nil {
+		return BaseSemanticResult{Err: err}
+	}
+	return s.updateSemanticBase(ctx, sha, options, view)
 }
 
 func (s Store) updateSemanticBase(ctx context.Context, sha string, options BaseSemanticOptions, view catalog.View) BaseSemanticResult {

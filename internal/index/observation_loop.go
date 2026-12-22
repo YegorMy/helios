@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func (o *Observation) Run(ctx context.Context, deliver func(ObservationResult) error) (err error) {
+func (o *Observation) Run(ctx context.Context, interval func() time.Duration, deliver func(ObservationResult) error) (err error) {
 	defer func() {
 		stop := o.Stop(context.WithoutCancel(ctx), time.Now())
 		for _, e := range stop.Group.Errors {
@@ -26,7 +26,7 @@ func (o *Observation) Run(ctx context.Context, deliver func(ObservationResult) e
 		if ctx.Err() != nil {
 			break
 		}
-		timer := time.NewTimer(time.Second)
+		timer := time.NewTimer(interval())
 		select {
 		case <-ctx.Done():
 			timer.Stop()

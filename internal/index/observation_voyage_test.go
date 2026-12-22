@@ -85,20 +85,34 @@ func TestObservationVoyage(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := now
+	observation.now = func() time.Time { return clock }
 	failAt = 4
 	step := observation.Step(ctx, now)
 	if step.BaseErr != nil || !step.Base.Semantic.Updated ||
 		step.EmbeddingTokens != 34 || requests != 4 || len(step.Group.Errors) != 1 ||
-		!strings.Contains(step.Group.Errors[0].Err.Error(), "manually restart") || !strings.Contains(step.Group.Errors[0].Err.Error(), "503") {
+		!strings.Contains(step.Group.Errors[0].Err.Error(), "paused until") || !strings.Contains(step.Group.Errors[0].Err.Error(), "503") {
 		t.Fatalf("failed step: %+v requests=%d", step, requests)
 	}
 	write("a.md", "next base\n")
 	c := commit("C")
 	git("branch", "-f", "base", c)
-	next := observation.Step(ctx, now.Add(time.Second))
-	if requests != 4 || next.EmbeddingTokens != 0 || next.Base.Target != c ||
-		next.Base.Semantic.Err == nil || !strings.Contains(next.Base.Semantic.Err.Error(), "charged again") {
-		t.Fatalf("blocked step: %+v requests=%d", next, requests)
+	clock = now.Add(time.Minute - time.Second)
+	next := observation.Step(ctx, clock)
+	if requests != 4 || next.EmbeddingTokens != 0 || next.Base.Target != c || len(next.Group.Checked) != 0 ||
+		next.Base.Semantic.Err == nil || !strings.Contains(next.Base.Semantic.Err.Error(), now.Add(time.Minute).Format(time.RFC3339)) {
+		t.Fatalf("paused step: %+v requests=%d", next, requests)
+	}
+	clock, failAt = now.Add(time.Minute), 5
+	again := observation.Step(ctx, clock)
+	if requests != 5 || again.Base.Semantic.Err == nil || !strings.Contains(again.Base.Semantic.Err.Error(), clock.Add(2*time.Minute).Format(time.RFC3339)) {
+		t.Fatalf("second failure: %+v requests=%d", again, requests)
+	}
+	clock = clock.Add(2 * time.Minute)
+	resumed := observation.Step(ctx, clock)
+	if resumed.Base.Semantic.Err != nil || !resumed.Base.Semantic.Updated || len(resumed.Group.Errors) != 0 ||
+		len(resumed.Group.Checked) != 2 || resumed.EmbeddingTokens == 0 || observation.delay != 0 {
+		t.Fatalf("resumed step: %+v requests=%d", resumed, requests)
 	}
 	if stop := observation.Stop(ctx, now); stop.CloseErr != nil || len(stop.Group.Errors) != 0 {
 		t.Fatalf("stop: %+v", stop)

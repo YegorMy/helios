@@ -153,6 +153,31 @@ func Open(ctx context.Context, path string) (*Catalog, error) {
 
 func (c *Catalog) Close() error { return c.db.Close() }
 
+const insertFamily = `INSERT INTO families VALUES (?, ?) ON CONFLICT DO NOTHING`
+
+// SaveVectors keeps calculated vectors before any view refers to them.
+func (c *Catalog) SaveVectors(ctx context.Context, contract semantic.Contract, vectors []semantic.Vector) error {
+	data, err := json.Marshal(contract)
+	if err != nil {
+		return err
+	}
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id := contract.ID()
+	if _, err := tx.ExecContext(ctx, insertFamily, id, data); err != nil {
+		return err
+	}
+	for _, vector := range vectors {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO vectors VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, id, vector.Key[:], encodeVector(vector.Values)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // SaveBase writes the first base for a contract in one transaction.
 func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Result) error {
 	contract, err := json.Marshal(base.Contract)
@@ -165,7 +190,7 @@ func (c *Catalog) SaveBase(ctx context.Context, base Base, result semantic.Resul
 	}
 	defer tx.Rollback()
 	id := base.Contract.ID()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO families VALUES (?, ?)`, id, contract); err != nil {
+	if _, err := tx.ExecContext(ctx, insertFamily, id, contract); err != nil {
 		return err
 	}
 	if err := insertView(ctx, tx, id, "", base.View); err != nil {
@@ -583,11 +608,7 @@ func insertView(ctx context.Context, tx *sql.Tx, id, name string, view View) err
 
 func insertResult(ctx context.Context, tx *sql.Tx, id, name string, result semantic.Result) error {
 	for _, vector := range result.NewVectors {
-		value := make([]byte, 4*len(vector.Values))
-		for i, v := range vector.Values {
-			binary.LittleEndian.PutUint32(value[i*4:], math.Float32bits(v))
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO vectors VALUES (?, ?, ?)`, id, vector.Key[:], value); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO vectors VALUES (?, ?, ?)`, id, vector.Key[:], encodeVector(vector.Values)); err != nil {
 			return err
 		}
 	}
@@ -601,6 +622,14 @@ func insertResult(ctx context.Context, tx *sql.Tx, id, name string, result seman
 		ordinals[o.Path]++
 	}
 	return nil
+}
+
+func encodeVector(values []float32) []byte {
+	data := make([]byte, 4*len(values))
+	for i, v := range values {
+		binary.LittleEndian.PutUint32(data[i*4:], math.Float32bits(v))
+	}
+	return data
 }
 
 // View returns metadata for the selected view, or sql.ErrNoRows if it is unknown.

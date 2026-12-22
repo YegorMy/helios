@@ -12,8 +12,6 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-const watchPause = 3 * time.Second
-
 type WorktreeWatch struct {
 	store   Store
 	catalog *catalog.Catalog
@@ -23,13 +21,6 @@ type WorktreeWatch struct {
 
 	observed bool
 	address  source.Address
-	pending  *watchPending
-}
-
-type watchPending struct {
-	version string
-	digest  string
-	since   time.Time
 }
 
 type WatchPublication struct {
@@ -49,19 +40,7 @@ func (w *WorktreeWatch) Step(ctx context.Context, now time.Time) (*WatchPublicat
 	if err != nil {
 		return nil, err
 	}
-	if state.Address != w.address {
-		w.pending = nil
-		return w.publish(ctx, now)
-	}
-	if state.Coverage == CoverageExact {
-		w.pending = nil
-		return nil, nil
-	}
-	if w.pending == nil || w.pending.version != state.CurrentVersion || w.pending.digest != state.CurrentDigest {
-		w.pending = &watchPending{version: state.CurrentVersion, digest: state.CurrentDigest, since: now}
-		return nil, nil
-	}
-	if now.Sub(w.pending.since) < watchPause {
+	if state.Address == w.address && state.Coverage == CoverageExact {
 		return nil, nil
 	}
 	return w.publish(ctx, now)
@@ -79,7 +58,6 @@ func (w *WorktreeWatch) publish(ctx context.Context, now time.Time) (*WatchPubli
 	}
 	w.observed = true
 	w.address = address
-	w.pending = nil
 	return &WatchPublication{Address: address, Build: build}, nil
 }
 
@@ -91,7 +69,6 @@ func (w *WorktreeWatch) Stop(ctx context.Context, now time.Time) error {
 		return err
 	}
 	w.observed = false
-	w.pending = nil
 	return nil
 }
 

@@ -2,8 +2,6 @@ package index
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,7 +63,7 @@ func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild,
 	defer func() {
 		build.EmbeddingTokens = session.tokens
 		if err != nil && session.attempts > 0 {
-			err = fmt.Errorf("embedding_tokens=%d (only received usage is counted; manual retry may pay again for unsaved data): %w", session.tokens, err)
+			err = fmt.Errorf("embedding_tokens=%d (only received usage is counted; saved batches are kept, a retry may pay again only for the last one): %w", session.tokens, err)
 		}
 	}()
 	path, _, err := s.Storage()
@@ -75,33 +73,29 @@ func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild,
 	if path == "" {
 		return SemanticBuild{}, fmt.Errorf("storage is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return SemanticBuild{}, err
-	}
-	var c *catalog.Catalog
-	_, err = os.Stat(path)
-	if os.IsNotExist(err) {
-		c, err = catalog.Create(ctx, path)
-	} else if err == nil {
-		c, err = catalog.Open(ctx, path)
-	}
+	c, err := openCatalog(ctx, path)
 	if err != nil {
 		return SemanticBuild{}, err
 	}
 	defer c.Close()
-	options := BaseSemanticOptions{Catalog: c, Profile: profile, Module: module, Embed: embed}
-	view, err := c.View(ctx, profile.Contract, "")
-	if errors.Is(err, sql.ErrNoRows) {
-		base := s
-		base.Repo = s.common
-		return base.BuildSemanticBase(ctx, c, sha, module, profile, embed)
-	}
-	if err != nil {
-		return SemanticBuild{}, err
-	}
-	result := s.updateSemanticBase(ctx, sha, options, view)
+	result := s.syncBase(ctx, sha, BaseSemanticOptions{Catalog: c, Profile: profile, Module: module, Embed: embed})
 	if result.Err == nil && !result.Updated {
 		result.Build.Version = sha
 	}
 	return result.Build, result.Err
+}
+
+// openCatalog creates the storage directory and opens or creates the catalog.
+func openCatalog(ctx context.Context, path string) (*catalog.Catalog, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	_, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return catalog.Create(ctx, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return catalog.Open(ctx, path)
 }

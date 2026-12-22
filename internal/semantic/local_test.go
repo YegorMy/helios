@@ -45,7 +45,7 @@ func TestLocalTermsPlanAndReuse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed)
+		result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

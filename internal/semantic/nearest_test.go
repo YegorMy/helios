@@ -34,7 +34,7 @@ func TestNearest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, local.Embed)
+		result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, local.Embed, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

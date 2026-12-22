@@ -130,8 +130,9 @@ func (p Plan) Execute(
 	ctx context.Context,
 	limit, batchTarget int,
 	embed func(context.Context, []string) ([][]float32, error),
+	save func(context.Context, []Vector) error,
 ) (Result, error) {
-	if p.tokens > limit {
+	if limit > 0 && p.tokens > limit {
 		return Result{}, fmt.Errorf("estimated tokens %d exceed limit %d", p.tokens, limit)
 	}
 	result := Result{Occurrences: p.Occurrences(), Found: p.found}
@@ -153,8 +154,14 @@ func (p Plan) Execute(
 		if err != nil {
 			return Result{}, err
 		}
+		batch := len(result.NewVectors)
 		for i := start; i < end; i++ {
 			result.NewVectors = append(result.NewVectors, Vector{Key: p.missing[i].key, Values: vectors[i-start]})
+		}
+		if save != nil {
+			if err := save(ctx, result.NewVectors[batch:]); err != nil {
+				return Result{}, err
+			}
 		}
 		start = end
 	}

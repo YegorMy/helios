@@ -29,7 +29,7 @@ func (s Store) BuildSemanticBase(ctx context.Context, c *catalog.Catalog, revisi
 	if err = input.close(err); err != nil {
 		return SemanticBuild{}, err
 	}
-	result, build, err := embedSemantic(ctx, c, base.View, input.fragments, profile, embed)
+	result, build, err := s.embedSemantic(ctx, c, base.View, input.fragments, profile, embed)
 	if err != nil {
 		return SemanticBuild{}, err
 	}
@@ -45,7 +45,7 @@ func (s Store) AdvanceSemanticBase(ctx context.Context, c *catalog.Catalog, revi
 	if err = input.close(err); err != nil {
 		return SemanticBuild{}, err
 	}
-	result, build, err := embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
+	result, build, err := s.embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
 	if err != nil {
 		return SemanticBuild{}, err
 	}
@@ -61,7 +61,7 @@ func (s Store) UpdateSemanticWorktree(ctx context.Context, c *catalog.Catalog, o
 	if err = input.close(err); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	result, build, err := embedSemantic(ctx, c, capture.Delta.View, input.fragments, profile, embed)
+	result, build, err := s.embedSemantic(ctx, c, capture.Delta.View, input.fragments, profile, embed)
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
@@ -101,7 +101,7 @@ func (s Store) updateSemanticCommitSource(ctx context.Context, c *catalog.Catalo
 	if err = input.close(err); err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
-	result, build, err := embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
+	result, build, err := s.embedSemantic(ctx, c, delta.View, input.fragments, profile, embed)
 	if err != nil {
 		return source.Address{}, SemanticBuild{}, err
 	}
@@ -168,16 +168,22 @@ func (in *semanticInput) close(err error) error {
 	return err
 }
 
-func embedSemantic(ctx context.Context, c *catalog.Catalog, view catalog.View, fragments []semantic.Fragment, profile semantic.Profile, embed EmbedFunc) (semantic.Result, SemanticBuild, error) {
+func (s Store) embedSemantic(ctx context.Context, c *catalog.Catalog, view catalog.View, fragments []semantic.Fragment, profile semantic.Profile, embed EmbedFunc) (semantic.Result, SemanticBuild, error) {
 	plan, err := semantic.Prepare(ctx, view.FamilyID, fragments, func(ctx context.Context, keys []semantic.Key) (map[semantic.Key]struct{}, error) {
 		return c.Find(ctx, view.FamilyID, keys)
 	}, profile.Contract.CharsPerToken)
 	if err != nil {
 		return semantic.Result{}, SemanticBuild{}, err
 	}
-	result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed)
+	if s.Planned != nil {
+		s.Planned(plan.EstimatedTokens())
+	}
+	result, err := plan.Execute(ctx, profile.MaxTokens, profile.BatchTokens, embed, func(ctx context.Context, vectors []semantic.Vector) error {
+		return c.SaveVectors(ctx, view.Contract, vectors)
+	})
 	if err != nil {
 		return semantic.Result{}, SemanticBuild{}, err
 	}
+	result.NewVectors = nil // already saved batch by batch
 	return result, SemanticBuild{Version: view.Version, ContentDigest: view.ContentDigest, Found: plan.Found(), New: plan.Missing(), EstimatedTokens: plan.EstimatedTokens()}, nil
 }

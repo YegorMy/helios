@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"reflect"
+	"time"
 
 	"github.com/YegorMy/helios/internal/index"
 )
+
+var watchInterval = time.Minute
 
 type worktreeFlags []string
 

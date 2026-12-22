@@ -61,29 +61,17 @@ func TestWorktreeWatch(t *testing.T) {
 			t.Fatalf("t+%d: result=%+v err=%v", seconds, result, err)
 		}
 	}
-	write("a.md", "intermediate")
-	stepIdle(1)
 	write("a.md", "final")
-	stepIdle(3)
-	stepIdle(4)
-	walkSemantic(t, ctx, db, profile, first.Address.String(), "a.md", []string{"before start"})
-	last, err := watch.Step(ctx, t0.Add(6*time.Second))
+	last, err := watch.Step(ctx, t0.Add(time.Second))
 	want := []string{"# a.md\n# Lines 1-1\n\nfinal"}
 	if err != nil || last == nil || last.Address != first.Address || last.Build.Version != a || last.Build.New != 1 || !reflect.DeepEqual(*inputs, want) {
-		t.Fatalf("t+6: result=%+v inputs=%q err=%v", last, *inputs, err)
+		t.Fatalf("same pass: result=%+v inputs=%q err=%v", last, *inputs, err)
 	}
 	walkSemantic(t, ctx, db, profile, first.Address.String(), "a.md", []string{"final"})
-	stepIdle(7)
-	t.Logf("A=%s base=%s start=%s final=%s t+1,t+3,t+4=no publication t+6=published t+7=no publication inputs=%q",
-		a, base.ContentDigest, first.Build.ContentDigest, last.Build.ContentDigest, *inputs)
+	stepIdle(2)
+	t.Logf("A=%s base=%s start=%s final=%s", a, base.ContentDigest, first.Build.ContentDigest, last.Build.ContentDigest)
 
-	write("a.md", "cancelled")
-	stepIdle(8)
-	write("a.md", "final")
-	stepIdle(9)
-	stepIdle(12)
 	write("a.md", "new branch")
-	stepIdle(13)
 	if out, err := exec.Command("git", "-C", repo, "switch", "-q", "-c", "watch-next").CombinedOutput(); err != nil {
 		t.Fatalf("git switch: %s: %v", out, err)
 	}
@@ -105,14 +93,12 @@ func TestWorktreeWatch(t *testing.T) {
 	walkSemantic(t, ctx, db, profile, switched.Address.String(), "a.md", []string{"new branch"})
 
 	write("a.md", "captured")
-	stepIdle(15)
 	duringEmbed = func() { write("a.md", "edited during embedding") }
 	inFlight, err := watch.Step(ctx, t0.Add(18*time.Second))
 	duringEmbed = nil
 	if err != nil || inFlight == nil || inFlight.Address != switched.Address {
 		t.Fatalf("in flight=%+v err=%v", inFlight, err)
 	}
-	stepIdle(19)
 	embedErr = failure
 	failed, err = watch.Step(ctx, t0.Add(22*time.Second))
 	if failed != nil || !errors.Is(err, failure) {
@@ -169,10 +155,6 @@ func TestWorktreeWatchHandoffAndStop(t *testing.T) {
 	client := ClientOwner("handoff")
 	if err := db.AddOwner(ctx, profile.Contract.ID(), next.Address.String(), client); err != nil {
 		t.Fatal(err)
-	}
-	write("a.md", "pending")
-	if publication, err := watch.Step(ctx, t0.Add(2*time.Second)); err != nil || publication != nil {
-		t.Fatalf("pending=%+v err=%v", publication, err)
 	}
 	stopAt := t0.Add(3 * time.Second)
 	if err := watch.Stop(ctx, stopAt); err != nil {

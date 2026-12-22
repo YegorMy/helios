@@ -33,6 +33,7 @@ type GroupError struct {
 type GroupResult struct {
 	Publications []WatchPublication
 	Removed      []string
+	Checked      []string // roots checked or updated without error on this pass
 	Maintenance  *MaintenancePlan
 	Errors       []GroupError
 	Remaining    int
@@ -121,8 +122,11 @@ func (g *WorktreeGroup) run(ctx context.Context, now time.Time, stop, update boo
 					update = false
 				}
 				result.Errors = append(result.Errors, GroupError{Root: root, Operation: "step", Err: err})
-			} else if publication != nil {
-				result.Publications = append(result.Publications, *publication)
+			} else {
+				result.Checked = append(result.Checked, root)
+				if publication != nil {
+					result.Publications = append(result.Publications, *publication)
+				}
 			}
 		}
 		remaining = append(remaining, watch)

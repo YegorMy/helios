@@ -133,6 +133,9 @@ func TestWatch(t *testing.T) {
 		}
 		t.Fatalf("missing view %s: %+v", name, views)
 	})
+	old := watchInterval
+	watchInterval = time.Second
+	t.Cleanup(func() { watchInterval = old })
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	reader, writer := io.Pipe()

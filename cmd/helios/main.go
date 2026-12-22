@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/mcpserver"
@@ -163,7 +164,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		if err != nil {
 			return err
 		}
-		return observation.Run(ctx, watchOutput(out))
+		return observation.Run(ctx, func() time.Duration { return watchInterval }, watchOutput(out))
 	}
 	store, err := index.Open(ctx, *repo)
 	if err != nil {

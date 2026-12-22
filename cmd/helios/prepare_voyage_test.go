@@ -124,7 +124,7 @@ func TestPrepareVoyage(t *testing.T) {
 	failAt = 3
 	out, err = invoke("prepare", "--repo", repo)
 	if err == nil || !strings.Contains(err.Error(), "embedding_tokens=17") || !strings.Contains(err.Error(), "503") ||
-		!strings.Contains(err.Error(), "only received usage") || !strings.Contains(err.Error(), "manual retry may pay again") || out != "" ||
+		!strings.Contains(err.Error(), "only received usage") || !strings.Contains(err.Error(), "saved batches are kept") || out != "" ||
 		!reflect.DeepEqual(sent, [][]string{{"# a.md\n# Lines 1-1\n\nfirst"}, {"# a.md\n# Lines 2-2\n\nsecond"}, {"# a.md\n# Lines 3-3\n\nthird"}}) {
 		t.Fatalf("delta: out=%q err=%v sent=%v", out, err, sent)
 	}
@@ -151,14 +151,23 @@ func TestPrepareVoyage(t *testing.T) {
 	}
 	failAt = 0
 	out, err = invoke("prepare", "--repo", repo)
-	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.EmbeddingTokens != 34 || result.New != 2 || len(sent) != 5 {
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.EmbeddingTokens != 17 || result.New != 1 || len(sent) != 4 ||
+		!reflect.DeepEqual(sent[3], sent[2]) {
 		t.Fatalf("retry: out=%q err=%v sent=%v", out, err, sent)
+	}
+	var texts []string
+	err = db.Walk(ctx, view.FamilyID, "", func(o semantic.Occurrence, _ []float32) error {
+		texts = append(texts, o.Text)
+		return nil
+	})
+	if err != nil || strings.Join(texts, "|") != "first|second|third" {
+		t.Fatalf("index after retry: %q %v", texts, err)
 	}
 	localSettings := strings.Replace(settings, `"provider":"voyageai","model":"test","deployment_revision":"1","dimensions":2,"endpoint":"https://api.voyageai.com/v1/embeddings"`, `"provider":"local","dimensions":2`, 1)
 	localSettings = strings.Replace(localSettings, `"allow_voyage":true`, `"allow_voyage":false`, 1)
 	writeConfig(localSettings)
 	out, err = invoke("prepare", "--repo", repo)
-	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.EmbeddingTokens != 0 || len(sent) != 5 {
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.EmbeddingTokens != 0 || len(sent) != 4 {
 		t.Fatalf("local: out=%q err=%v requests=%d", out, err, len(sent))
 	}
 	localProfile, err := semantic.ParseProfile([]byte(`{"embedder":{"provider":"local","dimensions":2},"reranker":{"provider":"voyageai","model":"r","endpoint":"https://api.voyageai.com/v1/rerank","candidate_limit":30}}`))

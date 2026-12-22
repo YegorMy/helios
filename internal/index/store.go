@@ -21,10 +21,12 @@ type Store struct {
 	source.Selection
 	Repo, Dir string
 	LSP       json.RawMessage
-	common    string
-	baseRef   *string
-	semantic  json.RawMessage
-	storage   json.RawMessage
+	// Planned, if set, receives the estimate before new inputs are embedded.
+	Planned  func(estimatedTokens int)
+	common   string
+	baseRef  *string
+	semantic json.RawMessage
+	storage  json.RawMessage
 }
 
 func ConfigPath(ctx context.Context, repo string) (string, error) {

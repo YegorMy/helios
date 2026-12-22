@@ -2,12 +2,11 @@ package index
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +37,7 @@ func TestObservation(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
 	}
-	settings := fmt.Sprintf(`{"base_ref":"refs/heads/base","semantic":{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1},"storage":{"directory":%q},"lsp":{"timeout_ms":"invalid"}}`, filepath.Join(root, "data"))
+	settings := fmt.Sprintf(`{"base_ref":"refs/heads/base","semantic":{"embedder":{"provider":"local","dimensions":16},"text_chunk_lines":1,"max_tokens":1},"storage":{"directory":%q},"lsp":{"timeout_ms":"invalid"}}`, filepath.Join(root, "data"))
 	if err := os.WriteFile(config, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -50,44 +49,29 @@ func TestObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	db, err := catalog.Create(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	planned := 0
+	store.Planned = func(tokens int) { planned += tokens }
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	observation, err := OpenObservation(ctx, store, "", []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.Prepare(ctx, ""); err == nil || !strings.Contains(err.Error(), "exceed limit") {
+		t.Fatalf("manual prepare over the limit: %v", err)
+	}
 	first := observation.Step(ctx, now)
-	if first.BaseErr != nil || first.Base.Target != a ||
-		first.Base.Semantic.Err == nil || !strings.Contains(first.Base.Semantic.Err.Error(), "not prepared") ||
-		len(first.Group.Publications) != 0 || len(first.Group.Errors) != 0 || first.Group.Maintenance == nil {
-		t.Fatalf("unprepared: %+v", first)
+	if first.BaseErr != nil || first.Base.Target != a || first.Base.Semantic.Err != nil ||
+		!first.Base.Semantic.Updated || first.Base.Semantic.Build.Version != a || planned <= 1 ||
+		len(first.Group.Publications) != 1 || !reflect.DeepEqual(first.Group.Checked, []string{first.Group.Publications[0].Address.Root}) ||
+		len(first.Group.Errors) != 0 || first.Group.Maintenance == nil {
+		t.Fatalf("first: %+v planned=%d", first, planned)
 	}
 	profile, err := store.SemanticProfile()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := observation.catalog.View(ctx, profile.Contract, ""); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("unexpected base: %v", err)
-	}
-	if _, err := store.Prepare(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-	retry := observation.Step(ctx, now)
-	if retry.BaseErr != nil || retry.Base.Semantic.Err != nil ||
-		retry.Base.Semantic.Updated || len(retry.Group.Publications) != 1 || len(retry.Group.Errors) != 0 || retry.Group.Maintenance != nil {
-		t.Fatalf("retry after prepare: %+v", retry)
-	}
 	if stop := observation.Stop(ctx, now); stop.CloseErr != nil || len(stop.Group.Errors) != 0 {
-		t.Fatalf("stop prepared: %+v", stop)
+		t.Fatalf("stop first: %+v", stop)
 	}
 	write("a.md", "first line\nnew second\n")
 	b := commit("B")
@@ -116,7 +100,7 @@ func TestObservation(t *testing.T) {
 	if stop.CloseErr != nil || len(stop.Group.Errors) != 0 || stop.Group.Remaining != 0 {
 		t.Fatalf("stop: %+v", stop)
 	}
-	db, err = catalog.Open(ctx, path)
+	db, err := catalog.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,40 +113,15 @@ func TestObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	missingStore := store
-	missingStore.storage = []byte(fmt.Sprintf(`{"directory":%q}`, filepath.Join(root, "missing")))
-	unavailable, err := OpenObservation(ctx, missingStore, "", []string{repo})
-	if err != nil {
-		t.Fatal(err)
-	}
-	limited := unavailable.Step(ctx, now)
-	if limited.BaseErr != nil || limited.Base.Semantic.Err == nil || !strings.Contains(limited.Base.Semantic.Err.Error(), "open storage") || len(limited.Group.Publications) != 0 {
-		t.Fatalf("missing storage: %+v", limited)
-	}
-	unavailable.Stop(ctx, now)
-	noProfile := store
+	noStorage, noProfile, badProfile := store, store, store
+	noStorage.storage = nil
 	noProfile.semantic = nil
-	withoutProfile, err := OpenObservation(ctx, noProfile, "", []string{repo})
-	if err != nil {
-		t.Fatal(err)
-	}
-	limited = withoutProfile.Step(ctx, now)
-	if limited.BaseErr != nil || limited.Base.Semantic.Err == nil || !strings.Contains(limited.Base.Semantic.Err.Error(), "profile") ||
-		len(limited.Group.Publications) != 0 || limited.Group.Maintenance == nil || len(limited.Group.Errors) != 0 {
-		t.Fatalf("missing profile: %+v", limited)
-	}
-	withoutProfile.Stop(ctx, now)
-	badProfile := store
 	badProfile.semantic = []byte(`{"embedder":{"provider":"local","dimensions":0}}`)
-	invalidProfile, err := OpenObservation(ctx, badProfile, "", []string{repo})
-	if err != nil {
-		t.Fatal(err)
+	for want, broken := range map[string]Store{"storage is required": noStorage, "semantic profile is required": noProfile, "semantic profile:": badProfile} {
+		if _, err := OpenObservation(ctx, broken, "", []string{repo}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: %v", want, err)
+		}
 	}
-	limited = invalidProfile.Step(ctx, now)
-	if limited.BaseErr != nil || limited.Base.Semantic.Err == nil || len(limited.Group.Publications) != 0 {
-		t.Fatalf("invalid profile: %+v", limited)
-	}
-	invalidProfile.Stop(ctx, now)
 	noRef := store
 	noRef.baseRef = nil
 	unconfigured, err := OpenObservation(ctx, noRef, "", nil)

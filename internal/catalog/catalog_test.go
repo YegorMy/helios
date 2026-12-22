@@ -51,7 +51,7 @@ func TestBaseRoundTrip(t *testing.T) {
 		}
 		return vectors, nil
 	}
-	result, err := plan.Execute(ctx, 100, 100, embed)
+	result, err := plan.Execute(ctx, 100, 100, embed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestBaseRoundTrip(t *testing.T) {
 	if err != nil || plan.Missing() != 0 || plan.Found() != 2 {
 		t.Fatalf("repeat prepare: found=%d missing=%d err=%v", plan.Found(), plan.Missing(), err)
 	}
-	repeated, err := plan.Execute(ctx, 100, 100, embed)
+	repeated, err := plan.Execute(ctx, 100, 100, embed, nil)
 	if err != nil || calls != 1 || len(repeated.NewVectors) != 0 {
 		t.Fatalf("repeat execute: calls=%d result=%#v err=%v", calls, repeated, err)
 	}
@@ -152,7 +152,7 @@ func TestDeltaViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseResult, err := plan.Execute(ctx, 100, 100, embed)
+	baseResult, err := plan.Execute(ctx, 100, 100, embed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestDeltaViews(t *testing.T) {
 	if err != nil || plan.Found() != 1 || plan.Missing() != 1 {
 		t.Fatalf("prepare found=%d missing=%d err=%v", plan.Found(), plan.Missing(), err)
 	}
-	deltaResult, err := plan.Execute(ctx, 100, 100, embed)
+	deltaResult, err := plan.Execute(ctx, 100, 100, embed, nil)
 	if err != nil || !reflect.DeepEqual(sent, []string{"new"}) || len(deltaResult.NewVectors) != 1 {
 		t.Fatalf("execute sent=%v vectors=%d err=%v", sent, len(deltaResult.NewVectors), err)
 	}
@@ -270,7 +270,7 @@ func catalogPrepare(t *testing.T, ctx context.Context, c *Catalog, id string) (f
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := plan.Execute(ctx, 100, 100, embed)
+		result, err := plan.Execute(ctx, 100, 100, embed, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

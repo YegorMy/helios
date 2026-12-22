@@ -29,7 +29,7 @@ func TestPlanInputLimit(t *testing.T) {
 			vectors[i] = []float32{1}
 		}
 		return vectors, nil
-	})
+	}, nil)
 	if err != nil || !reflect.DeepEqual(sizes, []int{1000, 1}) || len(result.NewVectors) != 1001 {
 		t.Fatalf("sizes=%v vectors=%d err=%v", sizes, len(result.NewVectors), err)
 	}
@@ -46,7 +46,7 @@ func prepareAndExecute(
 	if err != nil {
 		return Result{}, err
 	}
-	return plan.Execute(ctx, int(^uint(0)>>1), int(^uint(0)>>1), embed)
+	return plan.Execute(ctx, int(^uint(0)>>1), int(^uint(0)>>1), embed, nil)
 }
 
 func TestPrepareReuse(t *testing.T) {
@@ -224,12 +224,12 @@ func TestPlanEstimateLimitAndBatches(t *testing.T) {
 		}
 		return vectors, nil
 	}
-	_, err = plan.Execute(ctx, 3, 2, embed)
+	_, err = plan.Execute(ctx, 3, 2, embed, nil)
 	if err == nil || !strings.Contains(err.Error(), "4") || !strings.Contains(err.Error(), "3") ||
 		strings.Contains(err.Error(), "abc") || len(sent) != 0 {
 		t.Fatalf("limit error: %v, sent: %#v", err, sent)
 	}
-	result, err := plan.Execute(ctx, 4, 2, embed)
+	result, err := plan.Execute(ctx, 4, 2, embed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestPlanOversizedInputAndEmbedError(t *testing.T) {
 			return nil, errEmbed
 		}
 		return [][]float32{{1}}, nil
-	})
+	}, nil)
 	if !errors.Is(err, errEmbed) || !reflect.DeepEqual(sent, [][]string{{"123456789"}, {"x", "y"}}) {
 		t.Fatalf("error: %v, sent: %#v", err, sent)
 	}
