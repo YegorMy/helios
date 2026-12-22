@@ -143,7 +143,7 @@ to isolate client setup from language server issues.
 >
 > Then restart the Helios MCP server and ask for `references` to a function
 > whose call you have already seen in the code. If the answer is `ok` with 0,
-> the setting is still wrong.
+> check the project settings and the language server's limitations.
 
 Rust and Python example; see [LSP setup](lsp.en.md#optional-project-settings) for other fields:
 
