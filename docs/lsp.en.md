@@ -107,8 +107,10 @@ Use a short, dedicated `runtime_dir` so the Unix socket path fits. Do not
 share a daemon with your editor. Create the TOML file at the `config` path.
 Keep `[daemon]` and only the server sections you need. Point `command` at
 each real executable (not a Drey wrapper). Include the Go or Node.js
-binary directory in the relevant `PATH`. Empty `root_markers` keep the
-server at the root of the prepared copy.
+binary directory in the relevant `PATH`.
+Use the `typescript` package 6.x or earlier: 7.x has no `tsserver.js`, so
+`typescript-language-server` cannot start with it. Empty `root_markers` keep
+the server at the root of the prepared copy.
 
 ```toml
 [daemon]

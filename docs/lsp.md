@@ -118,8 +118,10 @@ helios config-path --repo "$repo"
 каталог Drey из редактора. В файл `config` запиши TOML.
 Команды должны указывать на настоящие серверы, не на обёртки Drey.
 В `PATH` нужны каталоги соответствующих инструментов, включая Node.js
-для Pyright и TypeScript. Пустые `root_markers` оставляют анализатор
-в корне подготовленной копии.
+для Pyright и TypeScript.
+Пакет `typescript` нужен не новее 6.x: в 7.x нет `tsserver.js`, и
+`typescript-language-server` с ним не запускается. Пустые `root_markers`
+оставляют анализатор в корне подготовленной копии.
 
 ```toml
 [daemon]

@@ -117,7 +117,8 @@ def servers(languages):
                 run("rustup", "component", "add", "rust-analyzer")
                 path = sp.check_output(["rustup", "which", name], text=True).strip()
         if lang in ("python", "typescript") and not path:
-            packages.extend(["pyright"] if lang == "python" else [name, "typescript"])
+            # TypeScript 7 has no tsserver.js, which typescript-language-server needs.
+            packages.extend(["pyright"] if lang == "python" else [name, "typescript@6"])
             path = npm / "node_modules/.bin" / name
         commands[lang] = str(Path(path).absolute())
     if packages:

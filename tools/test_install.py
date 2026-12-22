@@ -93,6 +93,12 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(servers["pyright"]["args"], ["--stdio"])
         self.assertEqual(servers["gopls"]["env"]["GOPROXY"], "off")
 
+    def test_typescript_server_pins_typescript_6(self):
+        with patch.object(install.shutil, "which", return_value=None), patch.object(install, "run") as run:
+            install.servers(["typescript"])
+            self.assertEqual(run.call_args.args[-2:], ("typescript-language-server", "typescript@6"))
+            run.assert_called_once()
+
     def test_claude_local(self):
         with patch.object(install, "run") as run:
             install.client("claude", self.repo)

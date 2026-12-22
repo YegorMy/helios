@@ -51,7 +51,7 @@ python3 release.py
 
 Установщик скачает архив для macOS или Linux (arm64 или amd64), сверит SHA-256
 с релизом и поставит готовый Helios, а для LSP — ещё и Drey.
-Для конкретной версии: `python3 release.py --version v0.2.1 --cli-only`.
+Для конкретной версии: `python3 release.py --version v0.2.2 --cli-only`.
 Из корня репозитория `./install.sh` тоже скачивает последний релиз.
 Обе команды принимают одинаковые параметры:
 
