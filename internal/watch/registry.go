@@ -3,12 +3,15 @@ package watch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/YegorMy/helios/internal/filelock"
 )
 
 const defaultInterval = "1m"
@@ -75,6 +78,31 @@ func loadRegistry() (registry, string, error) {
 		return registry{}, path, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return r, path, nil
+}
+
+// changeRegistry rereads the registry and saves a change under a lock shared by all processes.
+func changeRegistry(ctx context.Context, change func(*registry) (bool, error)) error {
+	path, err := registryPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	lock, err := filelock.Lock(ctx, path+".lock")
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", path, err)
+	}
+	defer lock.Close()
+	r, _, err := loadRegistry()
+	if err != nil {
+		return err
+	}
+	changed, err := change(&r)
+	if err != nil || !changed {
+		return err
+	}
+	return writeJSON(path, r)
 }
 
 // writeJSON replaces path through a temporary file in the same directory.

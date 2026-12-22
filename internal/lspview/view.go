@@ -15,8 +15,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 
+	"github.com/YegorMy/helios/internal/filelock"
 	"github.com/YegorMy/helios/internal/lspclient"
 	"github.com/YegorMy/helios/internal/source"
 )
@@ -54,7 +54,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	lock, err := lockSlot(ctx, filepath.Join(dir, cfg.Server+".lock"))
+	lock, err := filelock.Lock(ctx, filepath.Join(dir, cfg.Server+".lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -194,35 +194,6 @@ func (v *View) save() error {
 		return err
 	}
 	return os.WriteFile(v.metaPath, data, 0600)
-}
-
-func lockSlot(ctx context.Context, path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		if err = ctx.Err(); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			_ = f.Close()
-			return nil, err
-		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			_ = f.Close()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
 }
 
 func fingerprints(sel source.Selection, cfg lspclient.Config, snap source.Snapshot) (string, string, []string, error) {

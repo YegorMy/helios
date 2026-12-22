@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -209,6 +210,43 @@ func TestFolders(t *testing.T) {
 	}
 	if _, err := Remove(ctx, f.repo); err == nil {
 		t.Fatal("removed a folder that is not connected")
+	}
+}
+
+func TestConcurrentFolders(t *testing.T) {
+	f := newFixture(t, localTemplate)
+	ctx := context.Background()
+	if _, err := Add(ctx, f.repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for i := range 8 {
+		repo := filepath.Join(f.root, fmt.Sprintf("p%d", i))
+		f.git(f.root, "clone", "-q", filepath.Join(f.root, "origin.git"), repo)
+		want = append(want, repo)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	run := func(change func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := change(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	for _, repo := range want {
+		run(func() error { _, err := Add(ctx, repo, ""); return err })
+	}
+	run(func() error { _, err := Remove(ctx, f.repo); return err })
+	close(start)
+	wg.Wait()
+	r, _, err := loadRegistry()
+	slices.Sort(r.Folders)
+	if err != nil || !slices.Equal(r.Folders, want) {
+		t.Fatalf("registry: %v %v", r.Folders, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 type Observation struct {
 	store   Store
 	catalog *catalog.Catalog
+	path    string
 	options *BaseSemanticOptions
 	group   *WorktreeGroup
 	session *embeddingSession
@@ -53,7 +54,13 @@ func OpenObservation(ctx context.Context, store Store, module string, roots []st
 	if path == "" {
 		return nil, fmt.Errorf("storage is required")
 	}
+	lock, err := lockCatalog(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	// Another process must not see a catalog that is still being created.
 	c, err := openCatalog(ctx, path)
+	lock.Close()
 	if err != nil {
 		return nil, fmt.Errorf("open storage %q: %w", path, err)
 	}
@@ -61,7 +68,7 @@ func OpenObservation(ctx context.Context, store Store, module string, roots []st
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	o := &Observation{store: store, catalog: c, group: group, session: session, now: time.Now,
+	o := &Observation{store: store, catalog: c, path: path, group: group, session: session, now: time.Now,
 		options: &BaseSemanticOptions{Catalog: c, Profile: profile, Module: module, Embed: embed}}
 	group.session = session
 	group.block = o.block
@@ -69,6 +76,11 @@ func OpenObservation(ctx context.Context, store Store, module string, roots []st
 }
 
 func (o *Observation) Step(ctx context.Context, now time.Time) ObservationResult {
+	lock, err := lockCatalog(ctx, o.path)
+	if err != nil {
+		return ObservationResult{BaseErr: err, Group: GroupResult{Remaining: len(o.group.watches)}}
+	}
+	defer lock.Close()
 	attempts, tokens := o.session.attempts, o.session.tokens
 	options := o.options
 	if o.now().Before(o.retryAt) {

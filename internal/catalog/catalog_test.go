@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -767,5 +768,59 @@ func TestMaintenanceFamilies(t *testing.T) {
 	got, err := c.Maintenance(ctx, cacheAt)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("maintenance: %#v, want %#v, err=%v", got, want, err)
+	}
+}
+
+// A search reads the catalog while the service saves a paid batch.
+func TestSaveVectorsDuringWalk(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	writer, err := Create(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	contract := semantic.Contract{}
+	key := semantic.Key{1}
+	base := Base{View: View{Contract: contract, Version: "v", PolicyDigest: "p", ContentDigest: "d"}, Files: []File{{"a", "A"}}}
+	if err := writer.SaveBase(ctx, base, semantic.Result{
+		Occurrences: []semantic.Occurrence{{Path: "a", StartLine: 1, EndLine: 1, Text: "x", Key: key}},
+		NewVectors:  []semantic.Vector{{Key: key, Values: []float32{1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	// Without a busy timeout, probe fails as soon as the writer waits for the walk.
+	probe, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	saved := make(chan error, 1)
+	err = reader.Walk(ctx, contract.ID(), "", func(semantic.Occurrence, []float32) error {
+		go func() {
+			saved <- writer.SaveVectors(ctx, contract, []semantic.Vector{{Key: semantic.Key{2}, Values: []float32{1}}})
+		}()
+		for {
+			select {
+			case err := <-saved:
+				return fmt.Errorf("save ended during walk: %w", err)
+			default:
+			}
+			var n int
+			if err := probe.QueryRowContext(ctx, `SELECT count(*) FROM families`).Scan(&n); err != nil {
+				return nil
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saved; err != nil {
+		t.Fatal(err)
 	}
 }

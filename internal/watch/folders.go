@@ -55,14 +55,18 @@ func Add(ctx context.Context, dir, baseRef string) (Added, error) {
 	default:
 		return Added{}, err
 	}
-	if !slices.Contains(r.Folders, root) {
-		r.Folders = append(r.Folders, root)
-		if err := writeJSON(registryFile, r); err != nil {
-			if created {
-				err = errors.Join(err, os.Remove(settings))
-			}
-			return Added{}, err
+	err = changeRegistry(ctx, func(r *registry) (bool, error) {
+		if slices.Contains(r.Folders, root) {
+			return false, nil
 		}
+		r.Folders = append(r.Folders, root)
+		return true, nil
+	})
+	if err != nil {
+		if created {
+			err = errors.Join(err, os.Remove(settings))
+		}
+		return Added{}, err
 	}
 	return Added{Folder: root, Settings: settings}, nil
 }
@@ -127,25 +131,26 @@ func originHead(ctx context.Context, root string) (string, error) {
 
 // Remove disconnects a folder. The folder may no longer exist.
 func Remove(ctx context.Context, dir string) (Removed, error) {
-	r, registryFile, err := loadRegistry()
-	if err != nil {
-		return Removed{}, err
-	}
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return Removed{}, err
 	}
-	if !slices.Contains(r.Folders, root) {
-		if address, _, err := source.ResolveWorktreeSource(ctx, root); err == nil {
-			root = address.Root
+	worktree := root
+	if address, _, err := source.ResolveWorktreeSource(ctx, root); err == nil {
+		worktree = address.Root
+	}
+	err = changeRegistry(ctx, func(r *registry) (bool, error) {
+		if !slices.Contains(r.Folders, root) {
+			root = worktree
 		}
-	}
-	i := slices.Index(r.Folders, root)
-	if i < 0 {
-		return Removed{}, fmt.Errorf("folder is not connected: %s", root)
-	}
-	r.Folders = slices.Delete(r.Folders, i, i+1)
-	if err := writeJSON(registryFile, r); err != nil {
+		i := slices.Index(r.Folders, root)
+		if i < 0 {
+			return false, fmt.Errorf("folder is not connected: %s", root)
+		}
+		r.Folders = slices.Delete(r.Folders, i, i+1)
+		return true, nil
+	})
+	if err != nil {
 		return Removed{}, err
 	}
 	return Removed{Folder: root}, nil

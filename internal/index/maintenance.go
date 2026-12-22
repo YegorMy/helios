@@ -58,6 +58,13 @@ func (s Store) Cleanup(ctx context.Context, execute bool) (MaintenancePlan, erro
 		return MaintenancePlan{}, fmt.Errorf("open storage %q: %w", path, err)
 	}
 	defer c.Close()
+	if execute {
+		lock, err := lockCatalog(ctx, path)
+		if err != nil {
+			return MaintenancePlan{}, err
+		}
+		defer lock.Close()
+	}
 	plan, err := PlanMaintenance(ctx, s.Repo, c, time.Now().UTC().AddDate(0, 0, -days))
 	if err != nil {
 		return MaintenancePlan{}, err

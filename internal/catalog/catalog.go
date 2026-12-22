@@ -75,6 +75,7 @@ func connect(path string) (*Catalog, error) {
 	query := u.Query()
 	query.Set("mode", "rw")
 	query.Add("_pragma", "foreign_keys(1)")
+	query.Add("_pragma", "busy_timeout(10000)")
 	u.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {

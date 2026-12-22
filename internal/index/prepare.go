@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/YegorMy/helios/internal/catalog"
+	"github.com/YegorMy/helios/internal/filelock"
 	"github.com/YegorMy/helios/internal/semantic"
 )
 
@@ -53,11 +54,7 @@ func (s Store) embeddingProfile() (semantic.Profile, EmbedFunc, *embeddingSessio
 }
 
 func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild, err error) {
-	sha, err := s.ResolveBase(ctx)
-	if err != nil {
-		return SemanticBuild{}, err
-	}
-	if sha == "" {
+	if s.baseRef == nil {
 		return SemanticBuild{}, fmt.Errorf("base_ref is required")
 	}
 	profile, embed, session, err := s.embeddingProfile()
@@ -77,6 +74,16 @@ func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild,
 	if path == "" {
 		return SemanticBuild{}, fmt.Errorf("storage is required")
 	}
+	lock, err := lockCatalog(ctx, path)
+	if err != nil {
+		return SemanticBuild{}, err
+	}
+	defer lock.Close()
+	// Resolved under the lock: another writer may have just saved this commit.
+	sha, err := s.ResolveBase(ctx)
+	if err != nil {
+		return SemanticBuild{}, err
+	}
 	c, err := openCatalog(ctx, path)
 	if err != nil {
 		return SemanticBuild{}, err
@@ -87,6 +94,18 @@ func (s Store) Prepare(ctx context.Context, module string) (build SemanticBuild,
 		result.Build.Version = sha
 	}
 	return result.Build, result.Err
+}
+
+// lockCatalog waits to become the only writer of the catalog; closing the file releases it.
+func lockCatalog(ctx context.Context, path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	lock, err := filelock.Lock(ctx, path+".lock")
+	if err != nil {
+		return nil, fmt.Errorf("lock storage %q: %w", path, err)
+	}
+	return lock, nil
 }
 
 // openCatalog creates the storage directory and opens or creates the catalog.
