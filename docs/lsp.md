@@ -185,6 +185,10 @@ DREY_RUNTIME_DIR=/home/me/.hl-run /opt/helios-tools/build/release/drey stop
 автоматический выбор, задай `"tsserver": {"useSyntaxServer": "auto"}`
 в `lsp.servers.typescript.initialization_options`.
 
+Helios принимает `.js`, `.jsx`, `.cjs`, `.mjs`, `.ts`, `.tsx`, `.cts` и `.mts`. Для функций, объявленных в JavaScript, `incoming` и `references` работают и без `tsconfig.json` или `jsconfig.json`: Helios ищет имя в тексте снимка и проверяет каждое место через `definition`. Так находятся и вызовы через `module.exports` и `require`, которые TypeScript сам не связывает.
+
+Эти вызовы Helios в CommonJS не покажет: функция передана параметром или в объекте зависимостей (`deps.load()`), переименована при импорте (`const { load: read } = require('./lib.cjs')` — вызовы `read()` не найдутся), модуль экспортирует саму функцию и получает при импорте другое имя. Поэтому ноль вызовов не доказывает, что функция не используется: проверь имя текстовым поиском.
+
 Для простого примера с Go раздел `lsp` можно опустить. Если он нужен,
 добавь его в **проектный** файл, сохранив остальные поля. Пример
 отключает скрипты сборки и процедурные макросы Rust, автоматическую

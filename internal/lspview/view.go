@@ -123,7 +123,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 		return nil, err
 	}
 	v.meta.Root = root
-	v.Documents = Documents{Root: root, Snapshot: snap}
+	v.Documents = Documents{Root: root, Snapshot: snap, opened: make(map[string]bool)}
 	previous := v.meta.Mark
 	if cfg.Server == "rust-analyzer" {
 		v.meta.Mark = nil
@@ -162,7 +162,7 @@ func Open(ctx context.Context, dir string, cfg lspclient.Config, sel source.Sele
 			open[name] = true
 		}
 		if open[name] {
-			if err = v.Session.Client.DidOpen(ctx, v.Documents.URI(name), LanguageID(name), 1, string(snap.Files[name])); err != nil {
+			if err = v.Documents.Open(ctx, v.Session.Client, name); err != nil {
 				return nil, err
 			}
 		}

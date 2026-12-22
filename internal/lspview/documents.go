@@ -1,17 +1,35 @@
 package lspview
 
 import (
+	"context"
 	"net/url"
 	"path/filepath"
 	"strings"
 
 	"github.com/YegorMy/helios/internal/source"
+	"github.com/owenrumney/go-lsp/client"
 	"github.com/owenrumney/go-lsp/lsp"
 )
 
 type Documents struct {
 	Root     string
 	Snapshot source.Snapshot
+	opened   map[string]bool
+}
+
+// Open sends a snapshot file to the server once per session.
+func (d *Documents) Open(ctx context.Context, c *client.Client, path string) error {
+	if d.opened[path] {
+		return nil
+	}
+	if err := c.DidOpen(ctx, d.URI(path), LanguageID(path), 1, string(d.Snapshot.Files[path])); err != nil {
+		return err
+	}
+	if d.opened == nil {
+		d.opened = make(map[string]bool)
+	}
+	d.opened[path] = true
+	return nil
 }
 
 func (d Documents) URI(path string) lsp.DocumentURI {
@@ -40,7 +58,7 @@ func Server(path string) string {
 		return "rust-analyzer"
 	case ".py":
 		return "pyright"
-	case ".ts", ".tsx", ".js", ".jsx":
+	case ".ts", ".tsx", ".cts", ".mts", ".js", ".jsx", ".cjs", ".mjs":
 		return "typescript"
 	default:
 		return ""
@@ -55,11 +73,11 @@ func LanguageID(path string) string {
 		return "rust"
 	case ".py":
 		return "python"
-	case ".ts":
+	case ".ts", ".cts", ".mts":
 		return "typescript"
 	case ".tsx":
 		return "typescriptreact"
-	case ".js":
+	case ".js", ".cjs", ".mjs":
 		return "javascript"
 	case ".jsx":
 		return "javascriptreact"

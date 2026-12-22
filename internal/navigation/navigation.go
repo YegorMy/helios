@@ -52,12 +52,12 @@ type Result struct {
 func Run(ctx context.Context, c *client.Client, docs lspview.Documents, requests []Request) []Result {
 	results := make([]Result, 0, len(requests))
 	for _, req := range requests {
-		results = append(results, run(ctx, c, docs, req))
+		results = append(results, run(ctx, c, &docs, req))
 	}
 	return results
 }
 
-func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Request) Result {
+func run(ctx context.Context, c *client.Client, docs *lspview.Documents, req Request) Result {
 	r := Result{Op: req.Op, Status: "ok", Hits: []Hit{}}
 	fail := func(status, message string) Result {
 		r.Status, r.Message = status, message
@@ -150,6 +150,17 @@ func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Requ
 		if !supports(method) {
 			return failed(r, errUnsupported(method))
 		}
+		var decl *declaration
+		var found []occurrence
+		if req.Op == "references" {
+			var err error
+			if decl, err = definedInJavaScript(ctx, c, docs, req.Path, pos); err != nil {
+				return failed(r, err)
+			}
+			if found, err = openOccurrences(ctx, c, docs, decl, false); err != nil {
+				return failed(r, err)
+			}
+		}
 		var locations []lsp.Location
 		err := retry(ctx, func() error {
 			var err error
@@ -171,6 +182,13 @@ func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Requ
 				continue
 			}
 			hits = append(hits, Hit{Address: address(path, loc.Range, "")})
+		}
+		missed, err := confirm(ctx, c, docs, decl, found, hits)
+		if err != nil {
+			return failed(r, err)
+		}
+		for _, o := range missed {
+			hits = append(hits, Hit{Address: address(o.path, o.span, "")})
 		}
 		return finish(r, req, hits)
 	}
@@ -214,6 +232,11 @@ func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Requ
 	r.Target = &target
 	var hits []Hit
 	if req.Op == "incoming" {
+		decl := javascriptDeclaration(docs, target.Path, item.SelectionRange)
+		found, err := openOccurrences(ctx, c, docs, decl, true)
+		if err != nil {
+			return failed(r, err)
+		}
 		var calls []lsp.CallHierarchyIncomingCall
 		err = retry(ctx, func() error {
 			return c.Call(ctx, "callHierarchy/incomingCalls", &lsp.CallHierarchyIncomingCallsParams{Item: item}, &calls)
@@ -229,6 +252,14 @@ func run(ctx context.Context, c *client.Client, docs lspview.Documents, req Requ
 				hits = append(hits, Hit{Address: address(path, span, ""), From: &from, To: &target})
 			}
 		}
+		if err != nil {
+			return failed(r, err)
+		}
+		missed, err := callerHits(ctx, c, docs, decl, found, hits, target)
+		if err != nil {
+			return failed(r, err)
+		}
+		hits = append(hits, missed...)
 	} else {
 		var calls []lsp.CallHierarchyOutgoingCall
 		err = retry(ctx, func() error {

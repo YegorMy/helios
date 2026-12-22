@@ -32,7 +32,7 @@ func TestDocuments(t *testing.T) {
 			t.Fatal(uri)
 		}
 	}
-	for ext, language := range map[string]string{".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".jsx": "javascriptreact"} {
+	for ext, language := range map[string]string{".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".jsx": "javascriptreact", ".cjs": "javascript", ".mjs": "javascript", ".cts": "typescript", ".mts": "typescript"} {
 		if Server("a"+ext) != "typescript" || LanguageID("a"+ext) != language {
 			t.Fatal(ext)
 		}

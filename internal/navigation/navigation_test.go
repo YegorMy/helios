@@ -252,3 +252,48 @@ func TestAmbiguityAndMultiline(t *testing.T) {
 		t.Fatalf("hierarchy ambiguity: %+v", r)
 	}
 }
+
+func TestJavaScriptSupplement(t *testing.T) {
+	docs := lspview.Documents{Root: t.TempDir(), Snapshot: source.Snapshot{Files: map[string][]byte{
+		"lib.js": []byte("load"), "use.js": []byte("load()\n'😀', load?.()"),
+		"lib.go": []byte("load"), "use.go": []byte("load()"),
+	}}}
+	span := func(line, start int) map[string]any {
+		return map[string]any{"start": map[string]int{"line": line, "character": start}, "end": map[string]int{"line": line, "character": start + 4}}
+	}
+	item := func(file string) map[string]any {
+		return map[string]any{"name": "load", "kind": 12, "uri": string(docs.URI(file)), "range": span(0, 0), "selectionRange": span(0, 0)}
+	}
+	var methods []string
+	target := "lib.js"
+	c := testClient(t, func(method string, raw json.RawMessage) any {
+		methods = append(methods, method)
+		switch method {
+		case "textDocument/prepareCallHierarchy":
+			return []any{item(target)}
+		case "callHierarchy/incomingCalls":
+			return []any{map[string]any{"from": item("use.js"), "fromRanges": []any{span(0, 0)}}}
+		case "textDocument/definition":
+			if !strings.Contains(string(raw), `"position":{"line":1,"character":6}`) {
+				t.Errorf("definition params: %s", raw)
+			}
+			return map[string]any{"uri": string(docs.URI("lib.js")), "range": span(0, 0)}
+		case "textDocument/documentSymbol":
+			return []any{}
+		}
+		t.Errorf("unexpected method %s", method)
+		return nil
+	})
+	r := Run(context.Background(), c, docs, []Request{{Op: "incoming", Path: "lib.js", Line: 1, Column: 1}})[0]
+	if r.Status != "ok" || r.Total != 2 || r.Hits[1].Line != 2 || r.Hits[1].Column != 7 || r.Hits[1].From.Symbol != "use.js" {
+		t.Fatalf("supplement: %+v", r)
+	}
+	if got := strings.Join(methods, " "); strings.Count(got, "textDocument/definition") != 1 {
+		t.Fatalf("methods: %s", got)
+	}
+	methods, target = nil, "lib.go"
+	Run(context.Background(), c, docs, []Request{{Op: "incoming", Path: "lib.go", Line: 1, Column: 1}})
+	if got := strings.Join(methods, " "); got != "textDocument/prepareCallHierarchy callHierarchy/incomingCalls" {
+		t.Fatalf("go methods: %s", got)
+	}
+}
