@@ -32,11 +32,15 @@ func (s Store) embeddingProfile() (semantic.Profile, EmbedFunc, *embeddingSessio
 		}
 		return *profile, local.Embed, session, nil
 	case "voyage-embeddings-v1":
-		client, err := semantic.VoyageForProfile(*profile)
-		if err != nil {
+		if _, err := semantic.VoyageForProfile(*profile); err != nil {
 			return semantic.Profile{}, nil, nil, err
 		}
 		embed := func(ctx context.Context, inputs []string) ([][]float32, error) {
+			// A replaced key applies from the next request of a running service.
+			client, err := semantic.VoyageForProfile(*profile)
+			if err != nil {
+				return nil, err
+			}
 			session.attempts++
 			vectors, usage, err := client.Embed(ctx, inputs, "document")
 			session.tokens += usage

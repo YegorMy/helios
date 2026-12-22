@@ -33,8 +33,12 @@ func TestInvalidArguments(t *testing.T) {
 		{[]string{"vector"}, "--repo is required"}, {[]string{"lsp"}, "--repo is required"},
 		{[]string{"mcp"}, "--repo is required"}, {[]string{"prepare"}, "--repo is required"},
 		{[]string{"index"}, "unknown command"}, {[]string{"graph"}, "unknown command"},
-		{[]string{"watch", "--repo", "repo"}, "--worktree is required"},
-		{[]string{"watch", "--repo", "repo", "--cbm", "cbm"}, "flag provided but not defined"},
+		{[]string{"watch"}, "exactly one of"}, {[]string{"watch", "--list", "--serve"}, "exactly one of"},
+		{[]string{"watch", "--list", "--base-ref", "refs/heads/x"}, "--base-ref requires --folder"},
+		{[]string{"watch", "--list", "--code-chunk", "x"}, "--code-chunk requires --serve"},
+		{[]string{"watch", "--folder", ""}, "--folder must not be empty"},
+		{[]string{"watch", "--repo", "repo"}, "flag provided but not defined"},
+		{[]string{"key", "value"}, "key takes no arguments"},
 		{[]string{"vector", "--repo", "repo", "extra"}, "unexpected arguments"},
 	} {
 		var out bytes.Buffer

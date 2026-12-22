@@ -163,6 +163,11 @@ func (s Store) Storage() (string, int, error) {
 	return filepath.Join(config.Directory, projectID(s.common)+".sqlite"), days, nil
 }
 
+// CommonDir returns the Git directory shared by the worktrees of repo's project.
+func CommonDir(ctx context.Context, repo string) (string, error) {
+	return commonDir(ctx, repo)
+}
+
 func commonDir(ctx context.Context, repo string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
 	out, err := cmd.Output()

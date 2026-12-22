@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -47,9 +46,9 @@ func VoyageForProfile(profile Profile) (*VoyageClient, error) {
 	if !profile.AllowVoyage {
 		return nil, fmt.Errorf("Voyage requires allow_voyage")
 	}
-	key := os.Getenv("VOYAGEAI_API_KEY")
-	if key == "" {
-		return nil, fmt.Errorf("Voyage requires VOYAGEAI_API_KEY")
+	key, err := voyageKey()
+	if err != nil {
+		return nil, err
 	}
 	model := ""
 	if profile.Reranker != nil {

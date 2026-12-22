@@ -1,83 +1,96 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
 	"io"
-	"reflect"
-	"time"
+	"os"
+	"os/signal"
+	"syscall"
 
-	"github.com/YegorMy/helios/internal/index"
+	"github.com/YegorMy/helios/internal/semantic"
+	"github.com/YegorMy/helios/internal/watch"
 )
 
-var watchInterval = time.Minute
-
-type worktreeFlags []string
-
-func (w *worktreeFlags) String() string { return "" }
-func (w *worktreeFlags) Set(s string) error {
-	*w = append(*w, s)
-	return nil
-}
-
-type watchPublication struct {
-	Root          string `json:"root"`
-	Ref           string `json:"ref"`
-	Revision      string `json:"revision"`
-	ContentDigest string `json:"content_digest"`
-}
-
-type watchError struct {
-	Root      string `json:"root"`
-	Operation string `json:"operation"`
-	Error     string `json:"error"`
-}
-
-type watchStatus struct {
-	Target        string       `json:"target"`
-	Semantic      string       `json:"semantic"`
-	BaseError     string       `json:"base_error,omitempty"`
-	SemanticError string       `json:"semantic_error,omitempty"`
-	Remaining     int          `json:"remaining"`
-	Errors        []watchError `json:"errors,omitempty"`
-}
-
-type watchLine struct {
-	watchStatus
-	EmbeddingTokens int                `json:"embedding_tokens,omitempty"`
-	Published       []watchPublication `json:"published,omitempty"`
-	Removed         []string           `json:"removed,omitempty"`
-}
-
-func watchOutput(out io.Writer) func(index.ObservationResult) error {
-	encoder := json.NewEncoder(out)
-	var previous *watchStatus
-	return func(result index.ObservationResult) error {
-		status := watchStatus{Target: result.Base.Target, Semantic: "unavailable", Remaining: result.Group.Remaining}
-		if result.BaseErr != nil {
-			status.Target = ""
-			status.BaseError = result.BaseErr.Error()
-		} else if status.Target != "" {
-			if result.Base.Semantic.Err == nil {
-				status.Semantic = "current"
-			}
+func runWatch(ctx context.Context, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("watch", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	folder := flags.String("folder", "", "")
+	remove := flags.String("remove", "", "")
+	list := flags.Bool("list", false, "")
+	serve := flags.Bool("serve", false, "")
+	baseRef := flags.String("base-ref", "", "")
+	codeChunk := flags.String("code-chunk", "", "")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, err = io.WriteString(out, usage)
 		}
-		if result.Base.Semantic.Err != nil {
-			status.SemanticError = result.Base.Semantic.Err.Error()
-		}
-		for _, e := range result.Group.Errors {
-			status.Errors = append(status.Errors, watchError{e.Root, e.Operation, e.Err.Error()})
-		}
-		line := watchLine{watchStatus: status, Removed: result.Group.Removed, EmbeddingTokens: result.EmbeddingTokens}
-		for _, p := range result.Group.Publications {
-			line.Published = append(line.Published, watchPublication{p.Address.Root, p.Address.Ref, p.Build.Version, p.Build.ContentDigest})
-		}
-		if previous != nil && reflect.DeepEqual(*previous, status) && len(line.Published) == 0 && len(line.Removed) == 0 && line.EmbeddingTokens == 0 {
-			return nil
-		}
-		if err := encoder.Encode(line); err != nil {
-			return err
-		}
-		previous = &status
-		return nil
+		return err
 	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	set := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	actions := 0
+	for _, chosen := range []bool{set["folder"], set["remove"], *list, *serve} {
+		if chosen {
+			actions++
+		}
+	}
+	switch {
+	case actions != 1:
+		return errors.New("watch requires exactly one of --folder, --list, --remove or --serve")
+	case set["base-ref"] && !set["folder"]:
+		return errors.New("--base-ref requires --folder")
+	case set["code-chunk"] && !*serve:
+		return errors.New("--code-chunk requires --serve")
+	case set["folder"] && *folder == "":
+		return errors.New("--folder must not be empty")
+	case set["remove"] && *remove == "":
+		return errors.New("--remove must not be empty")
+	}
+	if *serve {
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		// A closed log must fail the write, not kill the service and its retry pauses.
+		sigpipe := make(chan os.Signal, 1)
+		signal.Notify(sigpipe, syscall.SIGPIPE)
+		defer signal.Stop(sigpipe)
+		return watch.Serve(ctx, *codeChunk, out, os.Stderr)
+	}
+	var result any
+	var err error
+	switch {
+	case *list:
+		result, err = watch.ReadList()
+	case set["folder"]:
+		result, err = watch.Add(ctx, *folder, *baseRef)
+	default:
+		result, err = watch.Remove(ctx, *remove)
+	}
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(result)
+}
+
+func runKey(args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		_, err := io.WriteString(out, usage)
+		return err
+	}
+	if len(args) != 0 {
+		return errors.New("key takes no arguments; it reads the key from stdin")
+	}
+	key, err := io.ReadAll(in)
+	if err != nil {
+		return fmt.Errorf("read key: %w", err)
+	}
+	return semantic.StoreVoyageKey(string(key))
 }

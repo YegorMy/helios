@@ -9,11 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"strings"
-	"syscall"
-	"time"
 
 	"github.com/YegorMy/helios/internal/index"
 	"github.com/YegorMy/helios/internal/mcpserver"
@@ -28,7 +24,11 @@ const usage = `Usage:
   helios config-path --repo DIR
   helios cleanup --repo DIR [--execute]
   helios prepare --repo DIR [--code-chunk PATH]
-  helios watch --repo DIR --worktree DIR [--worktree DIR ...] [--code-chunk PATH]
+  helios watch --folder DIR [--base-ref refs/...]
+  helios watch --list
+  helios watch --remove DIR
+  helios watch --serve [--code-chunk PATH]
+  helios key
   helios vector --repo DIR
   helios lsp --repo DIR
   helios mcp --repo DIR
@@ -47,7 +47,11 @@ Default: HEAD. Select one revision, full ref or worktree=true for uncommitted ch
 
 config-path prints the project settings path. Machine settings: helios/lsp.json next to projects/.
 prepare builds the semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.
-watch updates that base and selected worktrees until interrupted. Prints JSON lines.
+watch --folder connects a Git worktree to the watch service; --remove disconnects it.
+watch --list shows connected folders, freshness, last errors and embedding tokens.
+watch --serve updates the base and connected worktrees of all projects until interrupted.
+  Prints JSON lines. Settings: helios/watch.json next to projects/.
+key reads the VoyageAI key from stdin into the system keyring. VOYAGEAI_API_KEY overrides it.
 cleanup previews semantic cache removal. Only --execute applies it.
 MCP serves vector_search and lsp_search over stdio.
 `
@@ -100,7 +104,13 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return errors.New(usage)
 	}
 	command := args[0]
-	if command != "config-path" && command != "cleanup" && command != "prepare" && command != "watch" && command != "vector" && command != "lsp" && command != "mcp" {
+	switch command {
+	case "watch":
+		return runWatch(ctx, args[1:], out)
+	case "key":
+		return runKey(args[1:], in, out)
+	}
+	if command != "config-path" && command != "cleanup" && command != "prepare" && command != "vector" && command != "lsp" && command != "mcp" {
 		return fmt.Errorf("unknown command %q\n%s", command, usage)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -108,15 +118,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	repo := flags.String("repo", "", "")
 	var codeChunk *string
 	var execute *bool
-	var roots worktreeFlags
 	if command == "cleanup" {
 		execute = flags.Bool("execute", false, "")
 	}
-	if command == "prepare" || command == "watch" {
+	if command == "prepare" {
 		codeChunk = flags.String("code-chunk", "", "")
-	}
-	if command == "watch" {
-		flags.Var(&roots, "worktree", "")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -131,16 +137,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if *repo == "" {
 		return errors.New("--repo is required")
 	}
-	if command == "watch" {
-		if len(roots) == 0 {
-			return errors.New("--worktree is required")
-		}
-		for _, root := range roots {
-			if strings.TrimSpace(root) == "" {
-				return errors.New("--worktree must not be empty")
-			}
-		}
-	}
 	if command == "config-path" {
 		path, err := index.ConfigPath(ctx, *repo)
 		if err != nil {
@@ -148,23 +144,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 		_, err = fmt.Fprintln(out, path)
 		return err
-	}
-	if command == "watch" {
-		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		// Let the failing writer handle EPIPE without cancelling unrelated work.
-		sigpipe := make(chan os.Signal, 1)
-		signal.Notify(sigpipe, syscall.SIGPIPE)
-		defer signal.Stop(sigpipe)
-		store, err := index.Open(ctx, *repo)
-		if err != nil {
-			return err
-		}
-		observation, err := index.OpenObservation(ctx, store, *codeChunk, roots)
-		if err != nil {
-			return err
-		}
-		return observation.Run(ctx, func() time.Duration { return watchInterval }, watchOutput(out))
 	}
 	store, err := index.Open(ctx, *repo)
 	if err != nil {
