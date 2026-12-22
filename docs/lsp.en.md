@@ -204,7 +204,7 @@ semantic server may take longer. To restore automatic routing, set
 
 Helios accepts `.js`, `.jsx`, `.cjs`, `.mjs`, `.ts`, `.tsx`, `.cts` and `.mts`. For functions declared in JavaScript, `incoming` and `references` work even without `tsconfig.json` or `jsconfig.json`: Helios searches the snapshot text for the name and checks every occurrence with `definition`. This also finds calls made through `module.exports` and `require`, which TypeScript does not link on its own.
 
-Helios will not show these calls in CommonJS: the function is passed as a parameter or in a dependencies object (`deps.load()`), is renamed on import (`const { load: read } = require('./lib.cjs')` — the `read()` calls are not found), or the module exports the function itself and it gets a different name on import. So zero calls do not prove that a function is unused: check the name with a text search.
+Helios will not show these calls in CommonJS: the function is passed as a parameter or in a dependencies object (`deps.load()`), is renamed on import (`const { load: read } = require('./lib.cjs')` — `references` will show the import line, but not the `read()` calls), or the module exports the function itself and it gets a different name on import. So zero calls do not prove that a function is unused: check the name with a text search.
 
 For basic Go navigation you can omit the project file. To customize
 servers, merge an `lsp` section into the JSON at `config-path`. This example

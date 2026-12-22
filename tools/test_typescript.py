@@ -65,7 +65,7 @@ class TypeScriptNavigation(unittest.TestCase):
         self.assertIn(("src/cart.tsx", 2), hits)
 
     def test_javascript_modules_without_config(self):
-        incoming, references, esm = self.navigate({
+        incoming, references, esm, twice = self.navigate({
             "src/lib.cjs": "function load() { return 1 }\nmodule.exports = { load }\n",
             "src/other.cjs": "function load() { return 2 }\nload()\n",
             "src/use.cjs": "\n".join([
@@ -76,16 +76,21 @@ class TypeScriptNavigation(unittest.TestCase):
                 "function inline() { return require('./lib.cjs').load() }",
                 "function local() { const value = load(); return value }",
                 "load()",
+                "const { load: read } = require('./lib.cjs')",
                 "",
             ]),
+            "src/twice.cjs": "function load() { return 1 }\nconst api = { load() { return 2 } }\nmodule.exports = api\n",
             "src/price.mjs": "export function price() { return 5 }\n",
             "src/cart.mjs": "import { price as p } from './price.mjs'\nexport function total() { return p() }\n"
                             "export const price = 0\nprice()\n",
-        }, [{"op": "incoming", "path": "src/lib.cjs", "line": 1, "column": 10},
-            {"op": "references", "path": "src/lib.cjs", "line": 1, "column": 10},
-            {"op": "incoming", "path": "src/price.mjs", "symbol": "price"}])
+        }, [{"op": "incoming", "path": "src/lib.cjs", "symbol": "load"},
+            {"op": "references", "path": "src/lib.cjs", "symbol": "load"},
+            {"op": "incoming", "path": "src/price.mjs", "symbol": "price"},
+            {"op": "incoming", "path": "src/twice.cjs", "symbol": "load"}])
         for result in (incoming, references, esm):
             self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(twice["status"], "ambiguous", twice)
+        self.assertEqual({h["line"] for h in twice["hits"]}, {1, 2})
 
         def column(line, before):
             return len(line[:line.index(before)].encode("utf-16-le")) // 2 + 1
@@ -99,8 +104,8 @@ class TypeScriptNavigation(unittest.TestCase):
             ("src/use.cjs", 7, 1, "use.cjs"),
         })
         places = {(h["path"], h["line"]) for h in references["hits"]}
-        # The require destructuring (line 1) is absent: its definition is the export property.
-        self.assertEqual({line for path, line in places if path == "src/use.cjs"}, {3, 4, 5, 6, 7}, places)
+        # Lines 1 and 8 are require destructurings, plain and renamed.
+        self.assertEqual({line for path, line in places if path == "src/use.cjs"}, {1, 3, 4, 5, 6, 7, 8}, places)
         self.assertNotIn("src/other.cjs", {path for path, _ in places})
         # p() is found by the native answer; price() in cart.mjs is another function.
         self.assertEqual({(h["path"], h["line"], h["from"]["symbol"]) for h in esm["hits"]},

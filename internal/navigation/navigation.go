@@ -134,6 +134,9 @@ func run(ctx context.Context, c *client.Client, docs *lspview.Documents, req Req
 		if len(matches) == 0 {
 			return fail("error", "symbol not found in document symbols")
 		}
+		if matches, err = declaredMatches(ctx, c, docs, req.Path, matches); err != nil {
+			return failed(r, err)
+		}
 		if len(matches) > 1 {
 			r.Status, r.Message = "ambiguous", "multiple symbols; provide line and column"
 			return finish(r, req, matches)

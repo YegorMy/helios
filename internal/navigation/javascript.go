@@ -89,6 +89,33 @@ func definition(ctx context.Context, c *client.Client, uri lsp.DocumentURI, pos 
 	return locations, err
 }
 
+// declaredMatches drops same-named JavaScript symbols that only forward to
+// another match, such as the load property of module.exports = { load }.
+func declaredMatches(ctx context.Context, c *client.Client, docs *lspview.Documents, file string, matches []Hit) ([]Hit, error) {
+	if len(matches) < 2 || !isJavaScript(file) {
+		return matches, nil
+	}
+	start := func(h Hit) lsp.Position { return lsp.Position{Line: h.Line - 1, Character: h.Column - 1} }
+	var kept []Hit
+	for i, match := range matches {
+		locations, err := definition(ctx, c, docs.URI(file), start(match))
+		if err != nil {
+			return nil, err
+		}
+		pointsAt := func(h Hit) bool {
+			return slices.ContainsFunc(locations, func(loc lsp.Location) bool {
+				target, ok := docs.Path(loc.URI)
+				return ok && target == file && loc.Range.Start == start(h)
+			})
+		}
+		others := slices.Concat(matches[:i], matches[i+1:])
+		if pointsAt(match) || !slices.ContainsFunc(others, pointsAt) {
+			kept = append(kept, match)
+		}
+	}
+	return kept, nil
+}
+
 // openOccurrences finds the name outside the declaring file and opens those files.
 func openOccurrences(ctx context.Context, c *client.Client, docs *lspview.Documents, decl *declaration, callsOnly bool) ([]occurrence, error) {
 	if decl == nil {
@@ -132,9 +159,15 @@ func openOccurrences(ctx context.Context, c *client.Client, docs *lspview.Docume
 
 func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
 
-// confirm keeps occurrences missing from hits whose definition is the declaration.
+// confirm keeps occurrences missing from hits that are defined by the declaration,
+// directly or through one step in its file, such as an export property.
 func confirm(ctx context.Context, c *client.Client, docs *lspview.Documents, decl *declaration, found []occurrence, hits []Hit) ([]occurrence, error) {
 	var confirmed []occurrence
+	forwards := make(map[lsp.Position]bool)
+	declares := func(loc lsp.Location) bool {
+		target, ok := docs.Path(loc.URI)
+		return ok && target == decl.path && loc.Range.Start == decl.start
+	}
 	for _, o := range found {
 		a := address(o.path, o.span, "")
 		if slices.ContainsFunc(hits, func(h Hit) bool { return h.Path == a.Path && h.Line == a.Line && h.Column == a.Column }) {
@@ -144,10 +177,27 @@ func confirm(ctx context.Context, c *client.Client, docs *lspview.Documents, dec
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(locations, func(loc lsp.Location) bool {
-			target, ok := docs.Path(loc.URI)
-			return ok && target == decl.path && loc.Range.Start == decl.start
-		}) {
+		ok := slices.ContainsFunc(locations, declares)
+		for _, loc := range locations {
+			if target, inside := docs.Path(loc.URI); ok || !inside || target != decl.path {
+				continue
+			}
+			pos := loc.Range.Start
+			forwarded, known := forwards[pos]
+			if !known {
+				if err := docs.Open(ctx, c, decl.path); err != nil {
+					return nil, err
+				}
+				next, err := definition(ctx, c, docs.URI(decl.path), pos)
+				if err != nil {
+					return nil, err
+				}
+				forwarded = slices.ContainsFunc(next, declares)
+				forwards[pos] = forwarded
+			}
+			ok = forwarded
+		}
+		if ok {
 			confirmed = append(confirmed, o)
 		}
 	}
