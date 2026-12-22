@@ -32,6 +32,7 @@ var (
 	identifierRun = regexp.MustCompile(`[\p{L}\p{N}_$]+`)
 	identifier    = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
 	callSuffix    = regexp.MustCompile(`^\s*(\?\.)?\(`)
+	jsdocRef      = regexp.MustCompile(`(\{@link(code|plain)?|@see)\s+[\w$.#]*$`)
 )
 
 func isJavaScript(file string) bool {
@@ -116,7 +117,8 @@ func declaredMatches(ctx context.Context, c *client.Client, docs *lspview.Docume
 	return kept, nil
 }
 
-// openOccurrences finds the name outside the declaring file and opens those files.
+// openOccurrences finds the name outside the declaring file and opens every file
+// that contains it. With callsOnly, found keeps calls and skips JSDoc links.
 func openOccurrences(ctx context.Context, c *client.Client, docs *lspview.Documents, decl *declaration, callsOnly bool) ([]occurrence, error) {
 	if decl == nil {
 		return nil, nil
@@ -131,10 +133,15 @@ func openOccurrences(ctx context.Context, c *client.Client, docs *lspview.Docume
 	var found []occurrence
 	for _, file := range files {
 		text := string(docs.Snapshot.Files[file])
-		before := len(found)
+		opened := false
 		line, lineStart, scanned := 0, 0, 0
 		for _, m := range identifierRun.FindAllStringIndex(text, -1) {
-			if text[m[0]:m[1]] != decl.name || (callsOnly && !callSuffix.MatchString(text[m[1]:])) {
+			if text[m[0]:m[1]] != decl.name {
+				continue
+			}
+			opened = true
+			lineBefore := text[strings.LastIndexByte(text[:m[0]], '\n')+1 : m[0]]
+			if callsOnly && (!callSuffix.MatchString(text[m[1]:]) || jsdocRef.MatchString(lineBefore)) {
 				continue
 			}
 			if last := strings.LastIndexByte(text[scanned:m[0]], '\n'); last >= 0 {
@@ -148,7 +155,7 @@ func openOccurrences(ctx context.Context, c *client.Client, docs *lspview.Docume
 				End:   lsp.Position{Line: line, Character: start + utf16Len(decl.name)},
 			}})
 		}
-		if len(found) > before {
+		if opened {
 			if err := docs.Open(ctx, c, file); err != nil {
 				return nil, err
 			}
@@ -179,7 +186,8 @@ func confirm(ctx context.Context, c *client.Client, docs *lspview.Documents, dec
 		}
 		ok := slices.ContainsFunc(locations, declares)
 		for _, loc := range locations {
-			if target, inside := docs.Path(loc.URI); ok || !inside || target != decl.path {
+			// An empty range is a module, not a declaration; a second step from it finds the first function.
+			if target, inside := docs.Path(loc.URI); ok || !inside || target != decl.path || loc.Range.Start == loc.Range.End {
 				continue
 			}
 			pos := loc.Range.Start

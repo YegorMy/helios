@@ -65,7 +65,7 @@ class TypeScriptNavigation(unittest.TestCase):
         self.assertIn(("src/cart.tsx", 2), hits)
 
     def test_javascript_modules_without_config(self):
-        incoming, references, esm, twice = self.navigate({
+        incoming, references, esm, price_refs, twice = self.navigate({
             "src/lib.cjs": "function load() { return 1 }\nmodule.exports = { load }\n",
             "src/other.cjs": "function load() { return 2 }\nload()\n",
             "src/use.cjs": "\n".join([
@@ -77,17 +77,20 @@ class TypeScriptNavigation(unittest.TestCase):
                 "function local() { const value = load(); return value }",
                 "load()",
                 "const { load: read } = require('./lib.cjs')",
+                "/** See {@link load()} */",
+                "function documented() {}",
                 "",
             ]),
             "src/twice.cjs": "function load() { return 1 }\nconst api = { load() { return 2 } }\nmodule.exports = api\n",
-            "src/price.mjs": "export function price() { return 5 }\n",
-            "src/cart.mjs": "import { price as p } from './price.mjs'\nexport function total() { return p() }\n"
-                            "export const price = 0\nprice()\n",
+            "src/price.mjs": "export function price() { return 5 }\nexport function other() {}\n",
+            "src/pay.mjs": "import { other } from './price.mjs'\nother()\n",
+            "src/cart.mjs": "import { price as p } from './price.mjs'\nexport function total() { return p() }\n",
         }, [{"op": "incoming", "path": "src/lib.cjs", "symbol": "load"},
             {"op": "references", "path": "src/lib.cjs", "symbol": "load"},
             {"op": "incoming", "path": "src/price.mjs", "symbol": "price"},
+            {"op": "references", "path": "src/price.mjs", "symbol": "price"},
             {"op": "incoming", "path": "src/twice.cjs", "symbol": "load"}])
-        for result in (incoming, references, esm):
+        for result in (incoming, references, esm, price_refs):
             self.assertEqual(result["status"], "ok", result)
         self.assertEqual(twice["status"], "ambiguous", twice)
         self.assertEqual({h["line"] for h in twice["hits"]}, {1, 2})
@@ -105,9 +108,14 @@ class TypeScriptNavigation(unittest.TestCase):
         })
         places = {(h["path"], h["line"]) for h in references["hits"]}
         # Lines 1 and 8 are require destructurings, plain and renamed.
-        self.assertEqual({line for path, line in places if path == "src/use.cjs"}, {1, 3, 4, 5, 6, 7, 8}, places)
+        # Line 9 is a JSDoc link: a real reference, but not a call.
+        self.assertEqual({line for path, line in places if path == "src/use.cjs"}, {1, 3, 4, 5, 6, 7, 8, 9}, places)
         self.assertNotIn("src/other.cjs", {path for path, _ in places})
-        # p() is found by the native answer; price() in cart.mjs is another function.
+        # cart.mjs imports price under another name; pay.mjs only has price in the module path.
+        price_places = {h["path"] for h in price_refs["hits"]}
+        self.assertIn("src/cart.mjs", price_places, price_refs)
+        self.assertNotIn("src/pay.mjs", price_places, price_refs)
+        # p() is found by the native answer through the renamed import.
         self.assertEqual({(h["path"], h["line"], h["from"]["symbol"]) for h in esm["hits"]},
                          {("src/cart.mjs", 2, "total")})
 
