@@ -192,3 +192,7 @@ Search does not build or refresh the index.
 - [LSP queries and troubleshooting](docs/lsp.en.md#queries) · [Why LSP instead of a call graph?](docs/navigation.md)
 - [File selection, updates and usage](docs/voyage.md) · [Detailed walkthrough in Russian](docs/quickstart.md)
 - [Development rules in Russian](AGENTS.md) · Helios is in beta.
+
+## License
+
+Helios is released under the [MIT License](LICENSE).

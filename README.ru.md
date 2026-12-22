@@ -189,3 +189,7 @@ codex mcp add helios -- "$h" mcp --repo "$repo"
 - [От определения к месту вызова: пример на Go](docs/quickstart.md) · [Почему LSP вместо графа](docs/navigation.md#почему-мы-отказались-от-графа-cbm)
 - [Отбор файлов, обновления и расход](docs/voyage.ru.md)
 - [Правила разработки](AGENTS.md) · Helios пока в бете.
+
+## Лицензия
+
+Helios распространяется по [лицензии MIT](LICENSE).

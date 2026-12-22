@@ -37,6 +37,7 @@ jobs:
           mkdir -p dist/bin dist/licenses dist/tools
           go build -trimpath -o dist/bin/helios ./cmd/helios
           test "$(dist/bin/helios --version)" = "helios ${RELEASE_TAG#v}"
+          cp LICENSE dist/licenses/helios-LICENSE
           cp "$(go list -m -f '{{.Dir}}' github.com/owenrumney/go-lsp)/LICENSE" dist/licenses/go-lsp-LICENSE
           rustup default stable
           PYTHONPATH=tools python3 -c 'from install import build_drey, Path; build_drey(Path.cwd())'
