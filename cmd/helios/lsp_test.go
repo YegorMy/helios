@@ -131,7 +131,7 @@ func TestLSPCLIAndMCP(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"semantic":{"invalid":true}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"source_root":"web","semantic":{"invalid":true}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	transport := &rejectTransport{}
@@ -177,7 +177,7 @@ func TestLSPCLIAndMCP(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(cli, got) || cli.Revision != sha || cli.Server != "gopls" || len(cli.Results) != 1 || cli.Results[0].Status != "ok" || len(cli.Results[0].Hits) != 1 || cli.Results[0].Hits[0].Symbol != "Price" || transport.calls != 0 {
+	if !reflect.DeepEqual(cli, got) || cli.Revision != sha || cli.Server != "gopls" || len(cli.Results) != 1 || cli.Results[0].Status != "ok" || len(cli.Results[0].Hits) != 1 || cli.Results[0].Hits[0].Symbol != "Price" || cli.Snapshot.SourceRoot != "." || transport.calls != 0 {
 		t.Fatalf("CLI=%+v MCP=%+v provider calls=%d", cli, got, transport.calls)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "price.go"), []byte("package example\nfunc Price() int { return 20 }\n"), 0600); err != nil {

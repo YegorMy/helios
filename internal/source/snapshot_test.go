@@ -9,47 +9,6 @@ import (
 	"testing"
 )
 
-func TestAncestorFilesOnlyInExtendedSelection(t *testing.T) {
-	repo, run, write := gitRepo(t)
-	write("web/src/main.ts", "source")
-	write("web/tsconfig.json", "base")
-	write("web/package.json", "excluded")
-	write("web/other.ts", "sibling")
-	write("package.json", "root")
-	run("add", ".")
-	run("commit", "-qm", "base")
-	sha := run("rev-parse", "HEAD")
-	ctx := context.Background()
-	sel, err := Select("web/src", []string{"web/package.json"}, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	extended := sel.WithAncestorFiles("tsconfig.json", "package.json")
-	check := func(s Selection, tree *Worktree, want map[string][]byte) {
-		t.Helper()
-		got, err := ReadSnapshot(ctx, repo, sha, s, tree)
-		if err != nil || !reflect.DeepEqual(got.Files, want) {
-			t.Fatalf("files=%q err=%v", got.Files, err)
-		}
-	}
-	want := map[string][]byte{"web/src/main.ts": []byte("source")}
-	check(sel, nil, want)
-	want["package.json"] = []byte("root")
-	want["web/tsconfig.json"] = []byte("base")
-	write("web/tsconfig.json", "edited")
-	write("tsconfig.json", "new")
-	run("rm", "-q", "package.json")
-	check(extended, nil, want)
-	tree, err := ScanWorktree(ctx, repo, extended)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(want, "package.json")
-	want["web/tsconfig.json"] = []byte("edited")
-	want["tsconfig.json"] = []byte("new")
-	check(extended, &tree, want)
-}
-
 func TestReadSnapshotFinalState(t *testing.T) {
 	repo, run, write := gitRepo(t)
 	write("src/keep", "base")

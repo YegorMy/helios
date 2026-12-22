@@ -12,8 +12,8 @@ import unittest
 
 @unittest.skipUnless(os.getenv("HELIOS") and os.getenv("DREY"), "set HELIOS and DREY")
 class TypeScriptNavigation(unittest.TestCase):
-    def navigate(self, files, requests):
-        """Commit files under src/ (tsconfig.json at the root) and query a cold server."""
+    def navigate(self, files, requests, source_root="src"):
+        """Commit files and query a cold server; source_root limits only vector search."""
         helios, drey = os.environ["HELIOS"], os.environ["DREY"]
         server = shutil.which("typescript-language-server")
         self.assertIsNotNone(server)
@@ -34,7 +34,7 @@ class TypeScriptNavigation(unittest.TestCase):
                 sp.run(["git", *args], cwd=repo, env=env, check=True)
             config = Path(sp.check_output([helios, "config-path", "--repo", repo], env=env, text=True).strip())
             config.parent.mkdir(parents=True, exist_ok=True)
-            config.write_text(json.dumps({"source_root": "src", "lsp": {"servers": {"typescript": {
+            config.write_text(json.dumps({"source_root": source_root, "lsp": {"servers": {"typescript": {
                 "initialization_options": {"disableAutomaticTypingAcquisition": True}
             }}}}))
             toml = home / "drey.toml"
@@ -63,6 +63,21 @@ class TypeScriptNavigation(unittest.TestCase):
         hits = {(hit["path"], hit["line"]) for hit in result["hits"]}
         self.assertIn(("src/price.ts", 2), hits)
         self.assertIn(("src/cart.tsx", 2), hits)
+
+    def test_project_config_outside_source_root(self):
+        result, = self.navigate({
+            "web/tsconfig.json": json.dumps({"files": [], "references": [{"path": "./tsconfig.app.json"}]}),
+            "web/tsconfig.app.json": json.dumps({
+                "compilerOptions": {"jsx": "preserve", "baseUrl": ".", "paths": {"@/*": ["src/*"]}},
+                "include": ["src", "tests"],
+            }),
+            "web/src/price.ts": "export function price() { return 5 }\n",
+            "web/src/cart.tsx": "import {price} from '@/price'\nexport const total = price()\n",
+            "web/tests/price.test.ts": "import {price} from '@/price'\nprice()\n",
+        }, [{"op": "references", "path": "web/src/price.ts", "symbol": "price"}], source_root="web/src")
+        hits = {(hit["path"], hit["line"]) for hit in result["hits"]}
+        self.assertIn(("web/src/cart.tsx", 2), hits)
+        self.assertIn(("web/tests/price.test.ts", 2), hits)
 
     def test_javascript_modules_without_config(self):
         incoming, references, esm, price_refs, twice = self.navigate({

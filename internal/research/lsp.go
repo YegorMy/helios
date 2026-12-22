@@ -13,13 +13,6 @@ import (
 	"github.com/YegorMy/helios/internal/source"
 )
 
-var projectFiles = map[string][]string{
-	"typescript":    {"tsconfig.json", "jsconfig.json", "package.json"},
-	"gopls":         {"go.mod", "go.sum", "go.work", "go.work.sum"},
-	"rust-analyzer": {"Cargo.toml", "Cargo.lock"},
-	"pyright":       {"pyrightconfig.json", "pyproject.toml"},
-}
-
 func LSP(ctx context.Context, q LSPQuery, store index.Store) (result LSPResult, err error) {
 	if len(q.Requests) == 0 {
 		return result, fmt.Errorf("requests are required")
@@ -51,8 +44,8 @@ func LSP(ctx context.Context, q LSPQuery, store index.Store) (result LSPResult, 
 			err = fmt.Errorf("%w; increase lsp.timeout_ms", err)
 		}
 	}()
-	// Extend only this local copy, before scanning uncommitted changes.
-	store.Selection = store.Selection.WithAncestorFiles(projectFiles[server]...)
+	// Projects need configs and callers outside source_root, which limits only vectors.
+	store.SourceRoot = "."
 	target, err := resolveTarget(ctx, store, q.Revision, q.Ref, q.Worktree)
 	if err != nil {
 		return result, err

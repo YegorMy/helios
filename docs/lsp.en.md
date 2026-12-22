@@ -28,18 +28,13 @@ no service.
 
 ## Project context
 
-Helios preserves Git-relative paths. When `source_root` is a subdirectory,
-the local LSP snapshot also includes these files from its parent directories
-up to the Git root, depending on the server:
+Helios preserves Git-relative paths. LSP sees the whole repository even when
+`source_root` selects a subdirectory: that setting limits only vector search.
+The language server can therefore read project configs above `source_root`,
+and results may include callers from tests and sibling packages.
 
-- TypeScript: `tsconfig.json`, `jsconfig.json`, `package.json`;
-- Go: `go.mod`, `go.sum`, `go.work`, `go.work.sum`;
-- Rust: `Cargo.toml`, `Cargo.lock`;
-- Python: `pyrightconfig.json`, `pyproject.toml`.
-
-The same exclusions, size and content limits apply. Vector indexing stays
-within the selected subtree. Helios does not pull in sibling packages or
-arbitrary `extends` targets. Select a common parent if you need them.
+`exclude`, size and content limits still apply. Hidden files and
+`node_modules` are not in the snapshot.
 
 ## Manual setup
 
