@@ -7,6 +7,7 @@ from the terminal or give a coding agent the same two tools over MCP.
 Both work against a specific commit, branch or working tree.
 
 **[Install on macOS or Linux](#install)** — choose language servers and MCP clients.
+Or [let your agent install it](#install-with-your-agent).
 
 | Start with a question | CLI | MCP | What you need |
 | --- | --- | --- | --- |
@@ -87,6 +88,27 @@ helios doctor       # check binaries, config and services, list recorded registr
 helios update       # latest release, even after a version-specific install
 helios uninstall    # remove managed files and registrations
 ```
+
+### Install with your agent
+
+Paste this into Claude Code, Cursor, Codex or another coding agent, in the
+repository you want to search:
+
+> Install Helios for this repository and learn to use it. Follow
+> https://raw.githubusercontent.com/YegorMy/helios/main/docs/agent-install.md
+
+[The checklist](docs/agent-install.md) has the agent pass options, because
+the interactive installer cannot ask its questions without a terminal:
+
+```sh
+dir=$(mktemp -d)
+curl -fL https://github.com/YegorMy/helios/releases/latest/download/release.py -o "$dir/release.py"
+python3 "$dir/release.py" --languages typescript --vector --mcp cursor --repo "$(git rev-parse --show-toplevel)"
+```
+
+It also covers verification, connecting more repositories, files to keep
+out of commits, and what the agent leaves to you: enabling Voyage AI,
+storing a key and building an index.
 
 ### Install from source
 
