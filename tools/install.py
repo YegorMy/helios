@@ -57,6 +57,12 @@ def options():
     p.add_argument("--cli-only", action="store_true", help="no interactive questions")
     a = p.parse_args()
     if not (a.all or a.languages or a.vector or a.mcp or a.cli_only or a.service or a.repo or a.watch):
+        if not sys.stdin.isatty():
+            p.error("no terminal to ask questions on. Run the same command again with options, "
+                    "for example: --languages typescript --mcp claude --repo /path/to/project "
+                    "(or --cli-only for the CLI and MCP server alone). "
+                    f"Languages: {','.join(SERVERS)}. Clients: {','.join(CLIENTS)}. "
+                    "Guide for agents: https://github.com/YegorMy/helios/blob/main/docs/agent-install.md")
         print("Helios CLI + stdio MCP. Leave selections blank to skip.")
         a.languages = input("Languages (go,rust,python,typescript): ").strip()
         if a.languages:

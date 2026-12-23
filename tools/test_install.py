@@ -1,4 +1,5 @@
 """Offline installer tests. Run with python3 -B -m unittest discover -s tools."""
+import io
 import json
 import hashlib
 import tarfile
@@ -230,6 +231,19 @@ class InstallerTests(unittest.TestCase):
         with patch.object(install.sys, "argv", ["install.sh", "--cli-only", "--watch"]), \
                 patch.object(install.sys, "stderr"), self.assertRaises(SystemExit):
             install.options()
+
+    def test_no_terminal_names_options(self):
+        err = io.StringIO()
+        with patch.object(install.sys, "argv", ["install.sh"]), \
+                patch.object(install.sys, "stdin", io.StringIO()), \
+                patch.object(install.sys, "stderr", err), \
+                patch("builtins.input", side_effect=AssertionError("asked")), \
+                self.assertRaises(SystemExit) as stop:
+            install.options()
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("--languages typescript --mcp claude --repo", err.getvalue())
+        self.assertIn("--cli-only", err.getvalue())
+        self.assertIn(",".join(install.CLIENTS), err.getvalue())
 
     def test_service_selection(self):
         for args, expected in [(["--all", "--service"], True), (["--languages", "python"], False),
