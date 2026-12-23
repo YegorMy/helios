@@ -210,6 +210,15 @@ func (s *service) observe(ctx context.Context, common string, roots []string) er
 	if err != nil {
 		return err
 	}
+	profile, err := store.SemanticProfile()
+	if err != nil {
+		return err
+	}
+	var model string
+	if profile != nil {
+		model = profile.Contract.Embedder.Model
+	}
+	s.update(func() { s.project(common).Model = model })
 	store.Planned = func(tokens int) {
 		if tokens == 0 {
 			return
@@ -240,10 +249,11 @@ func (s *service) record(ctx context.Context, common string, roots []string, res
 	entry := s.project(common)
 	entry.EmbeddingTokens += result.EmbeddingTokens
 	entry.PlannedTokens = 0
+	now := time.Now()
+	s.status.spend(now, entry.Model, result.EmbeddingTokens)
 	if ctx.Err() != nil {
 		return
 	}
-	now := time.Now()
 	for _, root := range roots {
 		folder := s.folder(root)
 		folder.State, folder.Error = waiting, ""

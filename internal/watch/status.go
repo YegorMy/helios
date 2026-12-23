@@ -3,6 +3,8 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,10 +19,14 @@ const (
 	missing  = "missing"
 )
 
+// keptDays is how many local days of spending the status keeps.
+const keptDays = 30
+
 type ProjectStatus struct {
 	State         string `json:"state"`
 	Error         string `json:"error,omitempty"`
 	PlannedTokens int    `json:"planned_tokens,omitempty"`
+	Model         string `json:"embedding_model,omitempty"`
 	// EmbeddingTokens is the usage received since Since, across service restarts.
 	EmbeddingTokens int       `json:"embedding_tokens"`
 	Since           time.Time `json:"tokens_since"`
@@ -38,11 +44,31 @@ type status struct {
 	Pass     time.Time                 `json:"last_pass,omitzero"`
 	Projects map[string]*ProjectStatus `json:"projects"`
 	Folders  map[string]*FolderStatus  `json:"folders"`
+	// Days holds tokens by local day and embedder model.
+	Days map[string]map[string]int `json:"days,omitempty"`
+}
+
+// spend adds tokens to the day of now and drops the days that are too old.
+func (s *status) spend(now time.Time, model string, tokens int) {
+	if tokens == 0 {
+		return
+	}
+	if s.Days == nil {
+		s.Days = make(map[string]map[string]int)
+	}
+	day := now.Format(time.DateOnly)
+	if s.Days[day] == nil {
+		s.Days[day] = make(map[string]int)
+	}
+	s.Days[day][model] += tokens
+	oldest := now.AddDate(0, 0, 1-keptDays).Format(time.DateOnly)
+	maps.DeleteFunc(s.Days, func(day string, _ map[string]int) bool { return day < oldest })
 }
 
 type ListedProject struct {
 	Project string `json:"project"`
 	ProjectStatus
+	CostUSD *float64 `json:"cost_usd,omitempty"`
 }
 
 type ListedFolder struct {
@@ -50,9 +76,22 @@ type ListedFolder struct {
 	FolderStatus
 }
 
+type Usage struct {
+	EmbeddingTokens int        `json:"embedding_tokens"`
+	CostUSD         *float64   `json:"cost_usd,omitempty"`
+	Days            []DayUsage `json:"days"`
+}
+
+type DayUsage struct {
+	Day             string   `json:"day"`
+	EmbeddingTokens int      `json:"embedding_tokens"`
+	CostUSD         *float64 `json:"cost_usd,omitempty"`
+}
+
 type List struct {
 	Interval string          `json:"interval"`
 	Pass     time.Time       `json:"last_pass,omitzero"`
+	Usage    Usage           `json:"usage"`
 	Projects []ListedProject `json:"projects"`
 	Folders  []ListedFolder  `json:"folders"`
 }
@@ -113,8 +152,50 @@ func ReadList() (List, error) {
 		list.Folders = append(list.Folders, ListedFolder{folder, entry})
 		if p := s.Projects[entry.Project]; p != nil && !slices.Contains(projects, entry.Project) {
 			projects = append(projects, entry.Project)
-			list.Projects = append(list.Projects, ListedProject{entry.Project, *p})
+			listed := ListedProject{Project: entry.Project, ProjectStatus: *p}
+			list.Usage.EmbeddingTokens += p.EmbeddingTokens
+			if cost, ok := r.cost(p.Model, p.EmbeddingTokens); ok {
+				listed.CostUSD = rounded(&cost)
+				list.Usage.CostUSD = addCost(list.Usage.CostUSD, cost)
+			}
+			list.Projects = append(list.Projects, listed)
 		}
 	}
+	list.Usage.CostUSD = rounded(list.Usage.CostUSD)
+	list.Usage.Days = listDays(r, s.Days)
 	return list, nil
+}
+
+// listDays totals each day of spending, oldest first.
+func listDays(r registry, days map[string]map[string]int) []DayUsage {
+	list := []DayUsage{}
+	for _, day := range slices.Sorted(maps.Keys(days)) {
+		usage := DayUsage{Day: day}
+		for model, tokens := range days[day] {
+			usage.EmbeddingTokens += tokens
+			if cost, ok := r.cost(model, tokens); ok {
+				usage.CostUSD = addCost(usage.CostUSD, cost)
+			}
+		}
+		usage.CostUSD = rounded(usage.CostUSD)
+		list = append(list, usage)
+	}
+	return list
+}
+
+// addCost keeps a nil sum until the first priced amount.
+func addCost(sum *float64, cost float64) *float64 {
+	if sum != nil {
+		cost += *sum
+	}
+	return &cost
+}
+
+// rounded keeps four decimal places for output.
+func rounded(cost *float64) *float64 {
+	if cost == nil {
+		return nil
+	}
+	value := math.Round(*cost*1e4) / 1e4
+	return &value
 }

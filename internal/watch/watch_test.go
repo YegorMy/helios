@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -328,12 +329,18 @@ func TestServeVoyage(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
 	})
 	t.Cleanup(func() { http.DefaultTransport = old })
+	if err := changeRegistry(context.Background(), func(r *registry) (bool, error) {
+		r.Prices = map[string]float64{"test": 1000}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Add(context.Background(), f.repo, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, stop := f.serve()
 	first := eventually(t, "first index", states(current))
-	if p := first.Projects[0]; p.EmbeddingTokens != 17 || p.Since.IsZero() {
+	if p := first.Projects[0]; p.EmbeddingTokens != 17 || p.Since.IsZero() || p.Model != "test" || p.CostUSD == nil || *p.CostUSD != 0.017 {
 		t.Fatalf("first: %+v", p)
 	}
 	mu.Lock()
@@ -357,7 +364,76 @@ func TestServeVoyage(t *testing.T) {
 	if !total.Projects[0].Since.Equal(first.Projects[0].Since) {
 		t.Fatalf("since: %v %v", first.Projects[0].Since, total.Projects[0].Since)
 	}
+	daily := 0
+	for _, day := range total.Usage.Days {
+		daily += day.EmbeddingTokens
+	}
+	if u := total.Usage; u.EmbeddingTokens != 34 || u.CostUSD == nil || *u.CostUSD != 0.034 || daily != 34 {
+		t.Fatalf("usage: %+v", u)
+	}
 	stop()
+}
+
+func TestListCost(t *testing.T) {
+	f := newFixture(t, localTemplate)
+	f.write(f.registry(), `{"usd_per_million_tokens":{"priced":0.12},"folders":["/a","/b","/c"]}`)
+	path, err := statusPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(path, `{
+		"projects":{
+			"a":{"state":"current","embedding_model":"priced","embedding_tokens":400},
+			"b":{"state":"current","embedding_model":"priced","embedding_tokens":400},
+			"c":{"state":"current","embedding_model":"free","embedding_tokens":1000}},
+		"folders":{"/a":{"project":"a"},"/b":{"project":"b"},"/c":{"project":"c"}},
+		"days":{
+			"2026-12-23":{"priced":352469,"free":1000},
+			"2026-12-21":{"free":7},
+			"2026-12-22":{"priced":5640000}}}`)
+	list, err := ReadList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each project rounds to zero, their sum does not.
+	got, err := json.Marshal(struct {
+		Usage    Usage
+		Projects []ListedProject
+	}{list.Usage, list.Projects})
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := `"tokens_since":"0001-01-01T00:00:00Z"`
+	want := `{"Usage":{"embedding_tokens":1800,"cost_usd":0.0001,"days":[` +
+		`{"day":"2026-12-21","embedding_tokens":7},` +
+		`{"day":"2026-12-22","embedding_tokens":5640000,"cost_usd":0.6768},` +
+		`{"day":"2026-12-23","embedding_tokens":353469,"cost_usd":0.0423}]},"Projects":[` +
+		`{"project":"a","state":"current","embedding_model":"priced","embedding_tokens":400,` + since + `,"cost_usd":0},` +
+		`{"project":"b","state":"current","embedding_model":"priced","embedding_tokens":400,` + since + `,"cost_usd":0},` +
+		`{"project":"c","state":"current","embedding_model":"free","embedding_tokens":1000,` + since + `}]}`
+	if string(got) != want {
+		t.Fatalf("list: %s", got)
+	}
+	full, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("--list: %s", full)
+}
+
+func TestSpendKeepsRecentDays(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.Local)
+	var s status
+	s.spend(now.AddDate(0, 0, -30), "m", 1)
+	s.spend(now.AddDate(0, 0, -29), "m", 2)
+	s.spend(now.AddDate(0, 0, -1), "m", 3)
+	s.spend(now, "m", 4)
+	s.spend(now, "m", 5)
+	s.spend(now.AddDate(0, 0, 1), "m", 0)
+	want := map[string]map[string]int{"2026-11-24": {"m": 2}, "2026-12-22": {"m": 3}, "2026-12-23": {"m": 9}}
+	if !reflect.DeepEqual(s.Days, want) {
+		t.Fatalf("days: %v", s.Days)
+	}
 }
 
 type failingWriter struct{ err error }

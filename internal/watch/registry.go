@@ -19,7 +19,9 @@ const defaultInterval = "1m"
 type registry struct {
 	Interval string    `json:"interval,omitempty"`
 	Project  *template `json:"project,omitempty"`
-	Folders  []string  `json:"folders"`
+	// Prices maps an embedder model to US dollars per million tokens.
+	Prices  map[string]float64 `json:"usd_per_million_tokens,omitempty"`
+	Folders []string           `json:"folders"`
 }
 
 // template holds the settings of a new project.
@@ -41,6 +43,12 @@ func (r registry) interval() (time.Duration, error) {
 		return 0, fmt.Errorf("interval must be positive")
 	}
 	return d, nil
+}
+
+// cost reports false when the model has no price.
+func (r registry) cost(model string, tokens int) (float64, bool) {
+	price, ok := r.Prices[model]
+	return float64(tokens) * price / 1e6, ok && model != ""
 }
 
 func registryPath() (string, error) {
