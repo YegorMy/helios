@@ -156,14 +156,16 @@ the indexed and current digests in `semantic`.
 - `embedding_tokens` in `--list` counts tokens received from Voyage since
   `tokens_since`. It is not a bill.
 - `usage` in `--list` is what the service spent on embeddings: the total of
-  the listed projects and `days`, the last 30 local days with any spending,
-  which also count projects disconnected since. Days are collected from the
-  first run of a service that has this field.
+  the listed projects and `days`, the days with any spending among the last
+  30 local calendar days, which also count projects disconnected since. Days
+  are collected from the first run of a service that has this field.
 - To see dollars, add prices to `watch.json`, in US dollars per million tokens
   by embedder model: `"usd_per_million_tokens": {"voyage-code-4": 0.12}`. Take
   the number from your provider's price list. `--list` then shows `cost_usd`
   per project, per day and in total: an estimate at that price that ignores
   free allowances and discounts. Models without a price are left out of it.
+  A project's `cost_usd` prices all its tokens at its current model, so it
+  changes when you switch models; `days` keep each model's tokens apart.
 
 `helios cleanup --repo "$repo"` previews cache removal without applying it.
 

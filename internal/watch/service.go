@@ -218,7 +218,6 @@ func (s *service) observe(ctx context.Context, common string, roots []string) er
 	if profile != nil {
 		model = profile.Contract.Embedder.Model
 	}
-	s.update(func() { s.project(common).Model = model })
 	store.Planned = func(tokens int) {
 		if tokens == 0 {
 			return
@@ -232,6 +231,8 @@ func (s *service) observe(ctx context.Context, common string, roots []string) er
 	if err != nil {
 		return err
 	}
+	// The model is recorded once the observation has opened with it.
+	s.update(func() { s.project(common).Model = model })
 	log := logger(s.out, common)
 	return observation.Run(ctx, func() time.Duration { return time.Duration(s.interval.Load()) }, func(result index.ObservationResult) error {
 		// Log and status failures never end the observation: that would reset its retry pause.

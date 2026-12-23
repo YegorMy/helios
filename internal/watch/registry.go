@@ -48,7 +48,7 @@ func (r registry) interval() (time.Duration, error) {
 // cost reports false when the model has no price.
 func (r registry) cost(model string, tokens int) (float64, bool) {
 	price, ok := r.Prices[model]
-	return float64(tokens) * price / 1e6, ok && model != ""
+	return float64(tokens) * price / 1e6, ok
 }
 
 func registryPath() (string, error) {

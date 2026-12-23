@@ -48,6 +48,11 @@ type status struct {
 	Days map[string]map[string]int `json:"days,omitempty"`
 }
 
+// oldestDay is the first of the keptDays local days that end with now.
+func oldestDay(now time.Time) string {
+	return now.AddDate(0, 0, 1-keptDays).Format(time.DateOnly)
+}
+
 // spend adds tokens to the day of now and drops the days that are too old.
 func (s *status) spend(now time.Time, model string, tokens int) {
 	if tokens == 0 {
@@ -61,7 +66,7 @@ func (s *status) spend(now time.Time, model string, tokens int) {
 		s.Days[day] = make(map[string]int)
 	}
 	s.Days[day][model] += tokens
-	oldest := now.AddDate(0, 0, 1-keptDays).Format(time.DateOnly)
+	oldest := oldestDay(now)
 	maps.DeleteFunc(s.Days, func(day string, _ map[string]int) bool { return day < oldest })
 }
 
@@ -162,14 +167,17 @@ func ReadList() (List, error) {
 		}
 	}
 	list.Usage.CostUSD = rounded(list.Usage.CostUSD)
-	list.Usage.Days = listDays(r, s.Days)
+	list.Usage.Days = listDays(r, s.Days, oldestDay(time.Now()))
 	return list, nil
 }
 
-// listDays totals each day of spending, oldest first.
-func listDays(r registry, days map[string]map[string]int) []DayUsage {
+// listDays totals each kept day of spending, oldest first.
+func listDays(r registry, days map[string]map[string]int, oldest string) []DayUsage {
 	list := []DayUsage{}
 	for _, day := range slices.Sorted(maps.Keys(days)) {
+		if day < oldest {
+			continue
+		}
 		usage := DayUsage{Day: day}
 		for model, tokens := range days[day] {
 			usage.EmbeddingTokens += tokens

@@ -381,16 +381,20 @@ func TestListCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.write(path, `{
+	now := time.Now()
+	day := func(ago int) string { return now.AddDate(0, 0, -ago).Format(time.DateOnly) }
+	// The day 40 days back is too old to list.
+	f.write(path, fmt.Sprintf(`{
 		"projects":{
 			"a":{"state":"current","embedding_model":"priced","embedding_tokens":400},
 			"b":{"state":"current","embedding_model":"priced","embedding_tokens":400},
 			"c":{"state":"current","embedding_model":"free","embedding_tokens":1000}},
 		"folders":{"/a":{"project":"a"},"/b":{"project":"b"},"/c":{"project":"c"}},
 		"days":{
-			"2026-12-23":{"priced":352469,"free":1000},
-			"2026-12-21":{"free":7},
-			"2026-12-22":{"priced":5640000}}}`)
+			%q:{"priced":352469,"free":1000},
+			%q:{"free":7},
+			%q:{"priced":5640000},
+			%q:{"priced":9}}}`, day(0), day(2), day(1), day(40)))
 	list, err := ReadList()
 	if err != nil {
 		t.Fatal(err)
@@ -405,9 +409,9 @@ func TestListCost(t *testing.T) {
 	}
 	since := `"tokens_since":"0001-01-01T00:00:00Z"`
 	want := `{"Usage":{"embedding_tokens":1800,"cost_usd":0.0001,"days":[` +
-		`{"day":"2026-12-21","embedding_tokens":7},` +
-		`{"day":"2026-12-22","embedding_tokens":5640000,"cost_usd":0.6768},` +
-		`{"day":"2026-12-23","embedding_tokens":353469,"cost_usd":0.0423}]},"Projects":[` +
+		`{"day":"` + day(2) + `","embedding_tokens":7},` +
+		`{"day":"` + day(1) + `","embedding_tokens":5640000,"cost_usd":0.6768},` +
+		`{"day":"` + day(0) + `","embedding_tokens":353469,"cost_usd":0.0423}]},"Projects":[` +
 		`{"project":"a","state":"current","embedding_model":"priced","embedding_tokens":400,` + since + `,"cost_usd":0},` +
 		`{"project":"b","state":"current","embedding_model":"priced","embedding_tokens":400,` + since + `,"cost_usd":0},` +
 		`{"project":"c","state":"current","embedding_model":"free","embedding_tokens":1000,` + since + `}]}`
