@@ -6,7 +6,8 @@ For a question like “Where do we retry failed deliveries?”, Helios embeds
 the question, finds nearby code in a local index and asks Voyage AI to
 rerank those candidates. You get up to six source ranges, not a call graph.
 No language server is required. For navigation without this setup use
-[local LSP](lsp.en.md).
+[local LSP](lsp.en.md). To search without Voyage AI, use the
+[offline word profile](#without-voyage-ai-offline-word-search).
 
 ## What leaves the machine?
 
@@ -156,3 +157,39 @@ the indexed and current digests in `semantic`.
   `tokens_since`. It is not a bill.
 
 `helios cleanup --repo "$repo"` previews cache removal without applying it.
+
+## Without Voyage AI: offline word search
+
+If you can't or don't want to send code to Voyage AI, use the offline
+profile. It turns words into vectors on your machine: no network, no key,
+no charges. It is not a neural model, so it matches words, not meaning.
+
+Do steps 1 and 2, but put this `semantic` block in the project settings.
+It has no `reranker` and no `allow_voyage`:
+
+```json
+{
+  "base_ref": "refs/heads/main",
+  "storage": {"directory": "/absolute/path/outside/repo/helios-data"},
+  "semantic": {
+    "embedder": {"provider": "local", "dimensions": 64}
+  }
+}
+```
+
+Skip the key in step 3, run the same `helios prepare` and ask as in step 4.
+`embedding_tokens` stays 0 and the response has no `usage`.
+
+- A fragment is returned only when its text, path or scope shares a word
+  with the question. Words are runs of letters and digits, compared without
+  case. `apply_discount_rate` gives three words, `totalPriceWithTax` one:
+  ask for the whole identifier, not `tax`.
+- A paraphrase with no shared words returns `exact` and no hits. `exact`
+  describes coverage, not relevance.
+- A `reranker` block brings Voyage AI back: reranking sends the question and
+  candidate chunks, and needs `allow_voyage` and a key.
+- After switching between `voyageai` and `local`, or changing `dimensions`,
+  run `prepare` again. Until then the search returns `unavailable` with
+  `semantic_index_not_found`.
+- This version of Helios does not connect to other embedding or reranking
+  servers, including local model servers such as Infinity or oMLX.

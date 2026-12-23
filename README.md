@@ -154,8 +154,8 @@ they may run build tools and access dependencies outside the repository.
 [Configure Voyage AI and prepare an index](docs/voyage.md) before asking a
 question. **This sends selected source text and queries to Voyage AI and
 can incur charges.** The [sample profile](examples/voyage.json) starts with
-network permission off. An offline word-based profile is also available;
-it matches terms rather than understanding a paraphrase.
+network permission off. An [offline word-based profile](docs/voyage.md#without-voyage-ai-offline-word-search)
+is also available; it matches terms rather than understanding a paraphrase.
 
 ## Connect an agent
 
