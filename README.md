@@ -127,8 +127,9 @@ on demand.
 
 `--watch` separately installs the [Helios Watch](docs/voyage.md#optional-keep-saved-edits-searchable)
 service and code-chunk; `--all` does not include it. It updates the indexes of
-folders connected with `helios watch --folder` and uses the `PATH` from install
-time. With VoyageAI, read what it sends first.
+folders connected with `helios watch --folder` and of other worktrees of the
+same projects once work starts in them. It uses the `PATH` from install time.
+With VoyageAI, read what it sends first.
 
 Finish active requests before updating or removing. Updates keep
 your drey.toml and service choice, restarting only managed services.

@@ -303,6 +303,47 @@ func TestServe(t *testing.T) {
 	stop()
 }
 
+func TestServeDiscovers(t *testing.T) {
+	f := newFixture(t, localTemplate)
+	ctx := context.Background()
+	if _, err := Add(ctx, f.repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	out, stop := f.serve()
+	eventually(t, "first index", states(current))
+
+	tree := filepath.Join(f.root, "tree")
+	f.git(f.repo, "worktree", "add", "-q", "-b", "other", tree)
+	found := eventually(t, "discovered tree", states(current, current))
+	if e := found.Folders[1]; e.Folder != tree || !e.Discovered || e.Checked.IsZero() || found.Folders[0].Discovered {
+		t.Fatalf("discovered: %+v", found)
+	}
+	entry, err := json.Marshal(found.Folders[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("discovered entry: %s", entry)
+
+	orphan := filepath.Join(f.root, "orphan")
+	f.git(f.repo, "worktree", "add", "-q", "--orphan", "-b", "empty", orphan)
+	broken := eventually(t, "discovered error", states(current, failed, current))
+	if e := broken.Folders[1]; e.Folder != orphan || !e.Discovered || e.Error == "" || broken.Projects[0].State != current {
+		t.Fatalf("broken: %+v", broken)
+	}
+
+	if _, err := Add(ctx, tree, ""); err != nil {
+		t.Fatal(err)
+	}
+	connected := eventually(t, "connected tree", states(current, current))
+	if e := connected.Folders[1]; e.Folder != tree || e.Discovered {
+		t.Fatalf("connected: %+v", connected)
+	}
+	stop()
+	if !strings.Contains(out.String(), `"discovered"`) {
+		t.Fatalf("log: %s", out)
+	}
+}
+
 type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

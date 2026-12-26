@@ -15,7 +15,7 @@ No language server is required. For navigation without this setup use
 | --- | --- |
 | `prepare` | Selected code chunks and their context for embedding |
 | `vector` or MCP `vector_search` | Question for embedding; question, instructions, selected chunks and metadata such as relative paths for reranking |
-| Optional `watch` service | Code to build a missing index and update it, including **uncommitted** edits in connected folders |
+| Optional `watch` service | Code to build a missing index and update it, including **uncommitted** edits in connected folders and in other worktrees of the same projects that the service picked up itself |
 
 All three can cost money. Use only code and questions you may share.
 Do not rely on file selection to detect secrets. This describes Helios,
@@ -148,11 +148,18 @@ the indexed and current digests in `semantic`.
   create the project settings first (the `config-path` file with `source_root`,
   `exclude`, `base_ref`, `semantic` and `storage`), then connect the folder:
   `--folder` does not change an existing file.
+- Connecting one worktree of a project is enough. The service picks up its
+  other worktrees itself once they are created or their `HEAD` moves, and lets
+  them go after 24 hours without changes. Their code goes to Voyage as
+  selected, including uncommitted edits. The first pickup pays only for chunks
+  the project index does not have yet. For a worktree on an old commit that is
+  everything the project has changed since, and no ceiling applies. There is
+  no switch: if that must not be sent, do not connect the project.
 - After a failed paid update the service retries on its own, with a pause that
   grows from one to ten minutes. Paid batches are saved immediately, so one
   attempt can charge again for the last batch only, but if saving keeps failing
   that happens on every attempt. The pause is held in memory: restarting the
-  service or changing the project's settings or folders starts over.
+  service or changing the project's settings or connected folders starts over.
 - `embedding_tokens` in `--list` counts tokens received from Voyage since
   `tokens_since`. It is not a bill.
 - `usage` in `--list` is what the service spent on embeddings: the total of

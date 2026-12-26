@@ -68,6 +68,10 @@ func OpenObservation(ctx context.Context, store Store, module string, roots []st
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	// Before the first base update, so worktrees created during it count as new.
+	if err := group.discover(ctx); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	o := &Observation{store: store, catalog: c, path: path, group: group, session: session, now: time.Now,
 		options: &BaseSemanticOptions{Catalog: c, Profile: profile, Module: module, Embed: embed}}
 	group.session = session
@@ -78,7 +82,9 @@ func OpenObservation(ctx context.Context, store Store, module string, roots []st
 func (o *Observation) Step(ctx context.Context, now time.Time) ObservationResult {
 	lock, err := lockCatalog(ctx, o.path)
 	if err != nil {
-		return ObservationResult{BaseErr: err, Group: GroupResult{Remaining: len(o.group.watches)}}
+		result := ObservationResult{BaseErr: err}
+		o.group.count(&result.Group)
+		return result
 	}
 	defer lock.Close()
 	attempts, tokens := o.session.attempts, o.session.tokens

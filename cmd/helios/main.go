@@ -48,9 +48,12 @@ Default: HEAD. Select one revision, full ref or worktree=true for uncommitted ch
 config-path prints the project settings path. Machine settings: helios/lsp.json next to projects/.
 prepare builds the semantic base at base_ref. For code, pass the supplied code-chunk index.mjs.
 watch --folder connects a Git worktree to the watch service; --remove disconnects it.
-watch --list shows connected folders, freshness, last errors and embedding usage:
-  tokens by project and by day, in dollars for models priced in watch.json.
+watch --list shows connected folders, worktrees the service picked up itself, freshness,
+  last errors and embedding usage: tokens by project and by day, in dollars for models
+  priced in watch.json.
 watch --serve updates the base and connected worktrees of all projects until interrupted.
+  It also picks up other worktrees of a connected project once they are created or their
+  HEAD moves, and lets them go after 24 hours without changes.
   Prints JSON lines. Settings: helios/watch.json next to projects/.
 key reads the VoyageAI key from stdin into the system keyring. VOYAGEAI_API_KEY overrides it.
 cleanup previews semantic cache removal. Only --execute applies it.

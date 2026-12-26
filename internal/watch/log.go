@@ -28,6 +28,7 @@ type lineStatus struct {
 	SemanticError string      `json:"semantic_error,omitempty"`
 	Remaining     int         `json:"remaining"`
 	Errors        []lineError `json:"errors,omitempty"`
+	Discovered    []string    `json:"discovered,omitempty"`
 }
 
 type line struct {
@@ -43,7 +44,7 @@ func logger(out io.Writer, project string) func(index.ObservationResult) error {
 	encoder := json.NewEncoder(out)
 	var previous *lineStatus
 	return func(result index.ObservationResult) error {
-		status := lineStatus{Target: result.Base.Target, Semantic: "unavailable", Remaining: result.Group.Remaining}
+		status := lineStatus{Target: result.Base.Target, Semantic: "unavailable", Remaining: result.Group.Remaining, Discovered: result.Group.Discovered}
 		if result.BaseErr != nil {
 			status.Target = ""
 			status.BaseError = result.BaseErr.Error()

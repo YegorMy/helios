@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -111,18 +112,19 @@ func (s *service) pass(ctx context.Context, folders []string, projects map[strin
 	}
 	s.update(func() {
 		s.status.Pass = time.Now()
-		for folder := range s.status.Folders {
-			if !slices.Contains(folders, folder) {
+		for folder, entry := range s.status.Folders {
+			if !slices.Contains(folders, folder) && !(entry.Discovered && len(trees[entry.Project]) > 0) {
 				delete(s.status.Folders, folder)
 			}
 		}
 		for folder, state := range unavailable {
 			entry := s.folder(folder)
-			entry.State, entry.Error = state.State, state.Error
+			entry.State, entry.Error, entry.Discovered = state.State, state.Error, false
 		}
 		for common, roots := range trees {
 			for _, root := range roots {
-				s.folder(root).Project = common
+				entry := s.folder(root)
+				entry.Project, entry.Discovered = common, false
 			}
 		}
 		// Nobody updates a project without available folders.
@@ -197,6 +199,7 @@ func (s *service) start(ctx context.Context, common string, roots []string, key 
 
 func (s *service) observe(ctx context.Context, common string, roots []string) error {
 	s.update(func() {
+		maps.DeleteFunc(s.status.Folders, func(_ string, f *FolderStatus) bool { return f.Discovered && f.Project == common })
 		// A failed project keeps its error until an attempt brings a result.
 		if entry := s.project(common); entry.State != failed {
 			entry.State = updating
@@ -257,7 +260,7 @@ func (s *service) record(ctx context.Context, common string, roots []string, res
 	}
 	for _, root := range roots {
 		folder := s.folder(root)
-		folder.State, folder.Error = waiting, ""
+		folder.State, folder.Error, folder.Discovered = waiting, "", false
 		if slices.Contains(result.Group.Checked, root) {
 			folder.State, folder.Checked = current, now
 		}
@@ -265,15 +268,36 @@ func (s *service) record(ctx context.Context, common string, roots []string, res
 			folder.State = missing
 		}
 	}
+	found := make(map[string]bool)
+	discovered := func(root string) *FolderStatus {
+		found[root] = true
+		folder := s.folder(root)
+		folder.Project, folder.Discovered = common, true
+		return folder
+	}
+	for _, root := range result.Group.Discovered {
+		folder := discovered(root)
+		folder.State, folder.Error = waiting, ""
+		if slices.Contains(result.Group.Checked, root) {
+			folder.State, folder.Checked = current, now
+		}
+	}
 	problem := errors.Join(result.BaseErr, result.Base.Semantic.Err)
 	for _, e := range result.Group.Errors {
-		if slices.Contains(roots, e.Root) {
+		switch {
+		case slices.Contains(roots, e.Root):
 			folder := s.folder(e.Root)
 			folder.State, folder.Error = failed, e.Err.Error()
-		} else {
+		case e.Discovered:
+			folder := discovered(e.Root)
+			folder.State, folder.Error = failed, e.Err.Error()
+		default:
 			problem = errors.Join(problem, fmt.Errorf("%s: %w", e.Operation, e.Err))
 		}
 	}
+	maps.DeleteFunc(s.status.Folders, func(root string, f *FolderStatus) bool {
+		return f.Discovered && f.Project == common && !found[root]
+	})
 	entry.State, entry.Error = current, ""
 	if problem != nil {
 		entry.State, entry.Error = failed, problem.Error()

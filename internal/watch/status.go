@@ -37,6 +37,8 @@ type FolderStatus struct {
 	State   string    `json:"state"`
 	Error   string    `json:"error,omitempty"`
 	Checked time.Time `json:"checked,omitzero"`
+	// Discovered marks a worktree the service picked up itself.
+	Discovered bool `json:"discovered,omitempty"`
 }
 
 // status is the file written by the service only.
@@ -153,6 +155,7 @@ func ReadList() (List, error) {
 		entry := FolderStatus{State: waiting}
 		if found := s.Folders[folder]; found != nil {
 			entry = *found
+			entry.Discovered = false
 		}
 		list.Folders = append(list.Folders, ListedFolder{folder, entry})
 		if p := s.Projects[entry.Project]; p != nil && !slices.Contains(projects, entry.Project) {
@@ -164,6 +167,12 @@ func ReadList() (List, error) {
 				list.Usage.CostUSD = addCost(list.Usage.CostUSD, cost)
 			}
 			list.Projects = append(list.Projects, listed)
+		}
+	}
+	for _, folder := range slices.Sorted(maps.Keys(s.Folders)) {
+		entry := s.Folders[folder]
+		if entry.Discovered && slices.Contains(projects, entry.Project) && !slices.Contains(r.Folders, folder) {
+			list.Folders = append(list.Folders, ListedFolder{folder, *entry})
 		}
 	}
 	list.Usage.CostUSD = rounded(list.Usage.CostUSD)
