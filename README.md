@@ -52,7 +52,7 @@ python3 release.py
 
 The installer downloads the macOS or Linux archive (arm64 or amd64), checks
 SHA-256 against the release and installs prebuilt Helios and, for LSP, Drey.
-Use `python3 release.py --version v0.2.6 --cli-only` for a specific version.
+Use `python3 release.py --version v0.2.7 --cli-only` for a specific version.
 In a checkout, `./install.sh` also downloads the latest release. Both commands
 take the same component options:
 
